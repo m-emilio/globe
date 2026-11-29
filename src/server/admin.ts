@@ -79,6 +79,7 @@ import { reconCertificatePage, reconPage, type ReconPageData } from "./purpleTea
 import {
   assessRed, compareRed, redReportResponse, runRedLookups, snapshotExtras, type RedChanges, type RedExtras,
 } from "./redTeamRecon";
+import { runOffenseLookups, snapshotOffense, type OffenseEnv } from "./redTeamOffense";
 import type { ReconResults } from "./purpleTeamRecon";
 import { globeHeaderFindings } from "./globeHeaderFindings";
 import type { ToolFinding, ToolResult } from "./purpleTeamTools";
@@ -574,7 +575,7 @@ function redChangesFor(
 
 export async function adminPurpleTeamRecon(
   request: Request,
-  env: AdminEnv & PurpleTeamBindings,
+  env: AdminEnv & PurpleTeamBindings & OffenseEnv,
   applySecurityHeaders: SecurityHeadersFn,
 ): Promise<Response> {
   const gate = await requirePurpleTeamSession(request, env, applySecurityHeaders);
@@ -592,6 +593,47 @@ export async function adminPurpleTeamRecon(
   const store = (domain: string) => purpleTeamHost(env, "recon:" + domain);
   if (request.method !== "POST") {
     const input = url.searchParams.get("t") ?? "";
+    // Scheduled-monitoring endpoint: GET ?monitor=1 reruns passive recon, compares with the last saved
+    // snapshot, saves a new one, and returns the changes as JSON. Admin-gated. A routine (set up
+    // separately) can call it. It never sends requests to the target (no opt-in probes).
+    if (url.searchParams.get("monitor") === "1") {
+      const domain = normalizeReconDomain(input);
+      if (!domain) return json({ error: "invalid_domain" }, { status: 400 }, applySecurityHeaders);
+      const limited = await rateLimitDurable(env, "purple:recon:" + gate.user.id, 6, 60_000, applySecurityHeaders);
+      if (limited) return limited;
+      try {
+        const results = await lookupPublicRecon(domain);
+        if (!results.certificates && results.dns.every(record => record.values === null)) {
+          return json({ domain, error: "sources_unavailable" }, { status: 503 }, applySecurityHeaders);
+        }
+        results.purpleFindings = await inspectPurpleFindings(domain, results.dns, null);
+        const extras = await runRedLookups(domain, results, { headers: false, wellKnown: false, budget: 25 });
+        extras.offense = await runOffenseLookups(domain, results, env, { osint: true, buckets: false, portals: false, jsscan: false, budget: 55 });
+        results.red = { ...snapshotExtras(extras), offense: snapshotOffense(extras.offense ?? undefined) ?? null };
+        const at = new Date().toISOString();
+        const previous = (await store(domain).reconHistory()).selected;
+        const changes = redChangesFor(domain, results, at, previous);
+        const actor = accountHash(gate.user.fingerprint, readLogPepper(env)) || userSeal(gate.user.id);
+        await store(domain).saveRecon(results, actor);
+        const assessment = assessRed(domain, results, extras, at);
+        const alert = Boolean(changes && (changes.newFindings.length || changes.newPorts.length || changes.newCves.length || changes.newSubdomains.length || changes.worse.length));
+        return json({
+          domain, at, alert, grade: assessment.summary.grade, score: assessment.summary.score,
+          worst: assessment.summary.worst,
+          changes: changes ? {
+            since: changes.since, scoreBefore: changes.scoreBefore, scoreAfter: changes.scoreAfter,
+            newFindings: changes.newFindings.map(f => ({ severity: f.severity, title: f.title })),
+            worse: changes.worse.map(w => ({ title: w.finding.title, before: w.before, after: w.finding.severity })),
+            resolved: changes.resolved.map(f => f.title),
+            newPorts: changes.newPorts, newCves: changes.newCves,
+            newSubdomains: changes.newSubdomains, removedSubdomains: changes.removedSubdomains,
+            newLookalikes: assessment.findings.filter(f => f.id === "lookalike-domains").map(f => f.title),
+          } : null,
+        }, { status: 200 }, applySecurityHeaders);
+      } catch {
+        return json({ domain, error: "monitor_failed" }, { status: 503 }, applySecurityHeaders);
+      }
+    }
     const address = parseReconAddress(input);
     if (address) return render({ domain: address.value });
     const domain = normalizeReconDomain(input) ?? "";
@@ -647,6 +689,14 @@ export async function adminPurpleTeamRecon(
   const printable = formatField === "html";
   const wantHeaders = fields.get("headers") === "1";
   const wantWellKnown = fields.get("wellknown") === "1";
+  const offenseOptions = {
+    osint: fields.get("osint") === "1",
+    buckets: fields.get("buckets") === "1",
+    portals: fields.get("portals") === "1",
+    jsscan: fields.get("jsscan") === "1",
+    budget: 70,
+  };
+  const wantOffense = offenseOptions.osint || offenseOptions.buckets || offenseOptions.portals || offenseOptions.jsscan;
   const address = parseReconAddress(input);
   if (address) {
     const limited = await rateLimitDurable(env, "purple:recon:" + gate.user.id, 6, 60_000, applySecurityHeaders);
@@ -685,7 +735,8 @@ export async function adminPurpleTeamRecon(
   const extras = await runRedLookups(domain, results, {
     headers: wantHeaders, wellKnown: wantWellKnown, budget: results.mail ? 13 : 25,
   });
-  results.red = snapshotExtras(extras);
+  if (wantOffense) extras.offense = await runOffenseLookups(domain, results, env, offenseOptions);
+  results.red = { ...snapshotExtras(extras), offense: snapshotOffense(extras.offense ?? undefined) ?? null };
   if (format) {
     let previous: { results: ReconResults; at: string } | null = null;
     try {

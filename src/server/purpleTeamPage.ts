@@ -38,6 +38,7 @@ const RED_THEME_CSS = `
       .rt-list>li{border-top:1px solid var(--line);padding:.75rem 0;overflow-wrap:anywhere}
       .rt-list h3{display:inline;margin:0 0 0 .5rem;font-size:1rem}
       .rt-tag{font-size:.75rem;color:var(--muted);margin-left:.4rem}
+      .rt-steps{margin:.5rem 0 0;padding-left:1.25rem}.rt-steps>li{padding:.2rem 0;overflow-wrap:anywhere}
       .export-row{display:flex;flex-wrap:wrap;gap:.6rem;margin-top:.6rem}
       .rt-jump{position:sticky;top:0;z-index:2;display:flex;flex-wrap:nowrap;gap:.4rem;overflow-x:auto;padding:.5rem 0;margin:0 0 .6rem;background:var(--bg);scrollbar-width:none;-webkit-overflow-scrolling:touch}
       .rt-jump a{flex:0 0 auto;padding:.3rem .7rem;border:1px solid var(--line);border-radius:1rem;text-decoration:none;font-size:.82rem;background:var(--panel)}

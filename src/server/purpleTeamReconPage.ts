@@ -342,12 +342,97 @@ function renderFindingList(findings: RedFinding[]): string {
   </li>`).join("")}</ol>`;
 }
 
-function renderJump(hasChanges: boolean, hasEvidence: boolean): string {
+function renderJump(flags: { changes: boolean; paths: boolean; osint: boolean; evidence: boolean }): string {
   const links: [string, string][] = [["rt-summary-title", "Summary"], ["rt-entry-title", "Entry points"],
-    ...(hasChanges ? [["rt-changes-title", "Changes"] as [string, string]] : []), ["rt-attack-title", "ATT&amp;CK"],
-    ["rt-profile-title", "Profile"], ["rt-live-title", "Exposure"], ["rt-export-title", "Export"],
-    ...(hasEvidence ? [["rt-evidence-title", "Evidence"] as [string, string]] : [])];
+    ...(flags.paths ? [["rt-paths-title", "Attack paths"] as [string, string]] : []),
+    ...(flags.changes ? [["rt-changes-title", "Changes"] as [string, string]] : []), ["rt-attack-title", "ATT&amp;CK"],
+    ["rt-profile-title", "Profile"], ["rt-live-title", "Exposure"],
+    ...(flags.osint ? [["rt-osint-title", "OSINT"] as [string, string]] : []), ["rt-export-title", "Export"],
+    ...(flags.evidence ? [["rt-evidence-title", "Evidence"] as [string, string]] : [])];
   return `<nav class="rt-jump" aria-label="Jump to section">${links.map(([id, label]) => `<a href="#${id}">${label}</a>`).join("")}</nav>`;
+}
+
+function renderAttackPaths(assessment: RedAssessment): string {
+  if (!assessment.attackPaths.length) return "";
+  return `<section class="panel" aria-labelledby="rt-paths-title">
+    <h2 id="rt-paths-title">Attack paths</h2>
+    <p class="small">Realistic ways an attacker could chain these findings together.</p>
+    <ol class="rt-list">${assessment.attackPaths.map(path => `<li>
+      <div class="rt-head">${severityBadge(path.severity)}<h3>${escapeHtml(path.title)}</h3></div>
+      <ol class="rt-steps">${path.steps.map(step => `<li>${escapeHtml(step)}</li>`).join("")}</ol>
+      <p class="small"><strong>Break the chain</strong> · ${escapeHtml(path.fix)}</p>
+    </li>`).join("")}</ol>
+  </section>`;
+}
+
+function offenceSourceNote(state: string | undefined, keyed: boolean, secretName: string, free: string): string {
+  if (state === "not-configured") return `<p class="small">Not configured. Add the <code>${secretName}</code> Worker secret to enable this. ${free}</p>`;
+  if (state === "unavailable") return '<p class="small">The source was unavailable this run.</p>';
+  return "";
+}
+
+function renderOffense(extras: RedExtras | undefined): string {
+  const off = extras?.offense;
+  if (!off) return "";
+  const parts: string[] = [];
+  const breach = off.breach;
+  if (breach) parts.push(`<details${breach.state === "ok" ? " open" : ""}><summary>Leaked credentials · Have I Been Pwned${breach.state === "ok" ? ` (${breach.domain.length})` : ""}</summary>
+    ${breach.state === "ok" && breach.domain.length ? `<ul class="rows">${breach.domain.slice(0, 10).map(item => `<li>
+      <strong>${escapeHtml(item.title)}</strong>${item.date ? ` <span class="small">${escapeHtml(item.date)}</span>` : ""}${item.stealer ? ' <span class="sev sev-high">Stealer log</span>' : ""}
+      ${item.count ? `<p class="small">~${item.count.toLocaleString("en-US")} accounts</p>` : ""}
+      ${item.classes.length ? `<p class="small">${item.classes.map(escapeHtml).join(", ")}</p>` : ""}
+    </li>`).join("")}</ul>` : breach.state === "empty" ? "<p>No breaches listed for this domain.</p>" : "<p>Lookup unavailable.</p>"}
+    ${breach.keyed ? "" : '<p class="small">Domain breach listing is the free public source. Add <code>HIBP_API_KEY</code> for per-address breach lookups.</p>'}</details>`);
+  const lookalikes = off.lookalikes;
+  if (lookalikes) parts.push(`<details${lookalikes.state === "ok" ? " open" : ""}><summary>Phishing lookalike domains${lookalikes.state === "ok" ? ` (${lookalikes.registered.length} registered)` : ""}</summary>
+    <p class="small">Checked ${lookalikes.checked} typo and homoglyph variants via DNS.</p>
+    ${lookalikes.state === "ok" && lookalikes.registered.length ? `<ul class="rows">${lookalikes.registered.slice(0, 20).map(item => `<li>
+      ${item.hasMx ? '<span class="sev sev-high">Mail-ready</span>' : '<span class="sev sev-info">Registered</span>'}
+      <code>${escapeHtml(item.domain)}</code> <span class="small">${escapeHtml(item.kind)}</span>
+    </li>`).join("")}</ul>` : "<p>No registered lookalikes found among the variants checked.</p>"}</details>`);
+  const buckets = off.buckets;
+  if (buckets) parts.push(`<details${buckets.state === "ok" ? " open" : ""}><summary>Cloud storage buckets${buckets.state === "ok" ? ` (${buckets.results.length})` : ""}</summary>
+    <p class="small">Checked ${buckets.checked} predictable S3, GCS and Azure names (opt-in).</p>
+    ${buckets.state === "ok" && buckets.results.length ? `<ul class="rows">${buckets.results.map(item => `<li>
+      ${item.status === "public" ? '<span class="sev sev-critical">Public</span>' : '<span class="sev sev-info">Exists</span>'}
+      ${escapeHtml(item.provider)} <code>${escapeHtml(item.name)}</code>
+    </li>`).join("")}</ul>` : "<p>No matching buckets found.</p>"}</details>`);
+  const portals = off.portals;
+  if (portals) parts.push(`<details${portals.state === "ok" ? " open" : ""}><summary>Login / VPN / admin portals${portals.state === "ok" ? ` (${portals.results.length})` : ""}</summary>
+    <p class="small">Fetched ${portals.checked} portal-looking subdomains once each (opt-in).</p>
+    ${portals.state === "ok" && portals.results.length ? `<ul class="rows">${portals.results.map(item => `<li>
+      ${item.riskyProduct ? '<span class="sev sev-high">Check KEV</span>' : item.status === "ok" ? '<span class="sev sev-low">Portal</span>' : '<span class="sev sev-info">Unreachable</span>'}
+      <code>${escapeHtml(item.host)}</code>${item.product ? ` · ${escapeHtml(item.product)}` : ""}${item.httpStatus ? ` <span class="small">HTTP ${item.httpStatus}</span>` : ""}
+      ${item.title ? `<p class="small">${escapeHtml(item.title)}</p>` : ""}
+    </li>`).join("")}</ul>` : "<p>No login/VPN/admin portals identified among known subdomains.</p>"}</details>`);
+  const js = off.jsSecrets;
+  if (js) parts.push(`<details${js.state === "ok" ? " open" : ""}><summary>JavaScript secrets &amp; endpoints${js.state === "ok" ? ` (${js.secrets.length} secrets, ${js.endpoints.length} endpoints)` : ""}</summary>
+    <p class="small">Scanned ${js.scripts} of the site's own scripts (opt-in). Secret values are redacted.</p>
+    ${js.state === "ok" ? `${js.secrets.length ? `<ul class="rows">${js.secrets.slice(0, 15).map(item => `<li><span class="sev sev-critical">Secret</span> ${escapeHtml(item.kind)} · <code>${escapeHtml(item.sample)}</code> <span class="small">${escapeHtml(item.source)}</span></li>`).join("")}</ul>` : "<p>No hardcoded secrets matched.</p>"}
+      ${js.endpoints.length ? `<p class="small">Endpoints · ${js.endpoints.slice(0, 15).map(item => `<code>${escapeHtml(item.value)}</code>`).join(" ")}</p>` : ""}` : js.state === "unavailable" ? "<p>The site's JavaScript could not be fetched.</p>" : "<p>Nothing notable found.</p>"}</details>`);
+  const wayback = off.wayback;
+  if (wayback) parts.push(`<details${wayback.state === "ok" ? " open" : ""}><summary>Wayback Machine URLs${wayback.state === "ok" ? ` (${wayback.interesting.length})` : ""}</summary>
+    <p class="small">Archived by archive.org; Globe did not request these from the target.</p>
+    ${wayback.state === "ok" && wayback.interesting.length ? `<ul class="rows">${wayback.interesting.slice(0, 15).map(item => `<li>
+      ${item.kind === "sensitive file" ? '<span class="sev sev-medium">Sensitive</span>' : '<span class="sev sev-info">Archived</span>'}
+      <code>${escapeHtml(item.url)}</code> <span class="small">${escapeHtml(item.kind)}</span>
+    </li>`).join("")}</ul>` : "<p>No sensitive-looking archived URLs found.</p>"}</details>`);
+  const github = off.github;
+  if (github) parts.push(`<details${github.state === "ok" ? " open" : ""}><summary>Secrets on public GitHub${github.state === "ok" ? ` (${github.totalCount})` : ""}</summary>
+    ${github.state === "ok" && github.hits.length ? `<ul class="rows">${github.hits.slice(0, 10).map(item => `<li>
+      <a href="${escapeHtml(item.url)}"><code>${escapeHtml(item.repo)}/${escapeHtml(item.path)}</code></a>${item.terms.length ? ` <span class="small">${item.terms.map(escapeHtml).join(", ")}</span>` : ""}
+    </li>`).join("")}</ul>` : github.state === "not-configured" ? '<p class="small">Not configured. Add the <code>GITHUB_SEARCH_TOKEN</code> Worker secret; GitHub code search needs a token to return results.</p>' : github.state === "empty" ? "<p>No matching public code found.</p>" : "<p>Lookup unavailable.</p>"}</details>`);
+  const email = off.emailPattern;
+  if (email) parts.push(`<details><summary>Company email format</summary>
+    ${email.state === "ok" && email.format ? `<p>Likely format · <strong>${escapeHtml(email.format)}</strong> <span class="small">(from public commits)</span></p>
+      ${email.samples.length ? `<p class="small">${email.samples.map(escapeHtml).join(", ")}</p>` : ""}`
+      : email.state === "not-configured" ? `<p class="small">Observed inference needs <code>GITHUB_SEARCH_TOKEN</code>. Common guesses: ${email.candidates.slice(0, 4).map(escapeHtml).join(", ")}.</p>`
+      : `<p class="small">No pattern inferred. Common guesses: ${email.candidates.slice(0, 4).map(escapeHtml).join(", ")}.</p>`}</details>`);
+  return `<section class="panel" aria-labelledby="rt-osint-title">
+    <h2 id="rt-osint-title">OSINT &amp; offensive recon</h2>
+    ${off.configured ? `<p class="small">Keyed sources · HIBP ${off.configured.hibp ? "key set" : "free tier"}, GitHub ${off.configured.github ? "token set" : "not configured"}.</p>` : ""}
+    ${parts.join("")}
+  </section>`;
 }
 
 function renderRedSummary(assessment: RedAssessment, subject: string, extras: RedExtras | undefined): string {
@@ -517,6 +602,10 @@ function renderExport(page: ReconPageData, extras: RedExtras | undefined): strin
          ${page.results?.mail ? '<input type="hidden" name="mail" value="1">' : ""}
          ${extras?.headers !== undefined ? '<input type="hidden" name="headers" value="1">' : ""}
          ${extras?.wellKnown !== undefined ? '<input type="hidden" name="wellknown" value="1">' : ""}
+         ${extras?.offense?.breach !== undefined || extras?.offense?.lookalikes !== undefined ? '<input type="hidden" name="osint" value="1">' : ""}
+         ${extras?.offense?.buckets !== undefined ? '<input type="hidden" name="buckets" value="1">' : ""}
+         ${extras?.offense?.portals !== undefined ? '<input type="hidden" name="portals" value="1">' : ""}
+         ${extras?.offense?.jsSecrets !== undefined ? '<input type="hidden" name="jsscan" value="1">' : ""}
          <button type="submit" name="format" value="html" class="secondary">Printable report</button>
          <button type="submit" name="format" value="md" class="secondary">Markdown</button>
          <button type="submit" name="format" value="json" class="secondary">JSON</button>
@@ -555,9 +644,9 @@ export function reconPage(page: ReconPageData, applySecurityHeaders: (headers: H
   ) : null;
   const report = page.download || page.printable;
   const redResults = redAssessment
-    ? (report ? "" : renderJump(Boolean(changes), Boolean(page.results))) +
-      renderRedSummary(redAssessment, subject, extras) + renderEntryPoints(redAssessment) + (changes ? renderChanges(changes) : "") +
-      renderAttack(redAssessment) + renderProfile(redAssessment, extras) + renderLiveChecks(extras, Boolean(page.snapshot)) +
+    ? (report ? "" : renderJump({ changes: Boolean(changes), paths: redAssessment.attackPaths.length > 0, osint: Boolean(extras?.offense), evidence: Boolean(page.results) })) +
+      renderRedSummary(redAssessment, subject, extras) + renderEntryPoints(redAssessment) + renderAttackPaths(redAssessment) + (changes ? renderChanges(changes) : "") +
+      renderAttack(redAssessment) + renderProfile(redAssessment, extras) + renderLiveChecks(extras, Boolean(page.snapshot)) + renderOffense(extras) +
       (report ? "" : renderExport(page, extras))
     : "";
   const evidence = page.results ? `<section class="panel" aria-labelledby="rt-evidence-title">
@@ -587,6 +676,17 @@ export function reconPage(page: ReconPageData, applySecurityHeaders: (headers: H
       <label class="save-option"><input name="save" value="1" type="checkbox"> Save snapshot (keeps exposure data for change tracking)</label>
       <label class="save-option"><input name="headers" value="1" type="checkbox"${extras?.headers !== undefined ? " checked" : ""}> Check web headers and technology (one HTTPS request to the target)</label>
       <label class="save-option"><input name="wellknown" value="1" type="checkbox"${extras?.wellKnown !== undefined ? " checked" : ""}> Read security.txt and robots.txt (two HTTPS requests)</label>
+      <details class="mail-options">
+        <summary>Offensive OSINT (passive third-party sources)</summary>
+        <label class="save-option"><input name="osint" value="1" type="checkbox"${extras?.offense?.breach !== undefined ? " checked" : ""}> Breaches, lookalike domains, Wayback URLs, GitHub leaks, email format <span class="small">(no requests to the target)</span></label>
+      </details>
+      <details class="mail-options">
+        <summary>Direct probes (one request each, to the target or its cloud)</summary>
+        <p class="small">These send requests on your behalf. Only use them on targets you are authorized to test.</p>
+        <label class="save-option"><input name="buckets" value="1" type="checkbox"${extras?.offense?.buckets !== undefined ? " checked" : ""}> Check predictable S3 / GCS / Azure bucket names</label>
+        <label class="save-option"><input name="portals" value="1" type="checkbox"${extras?.offense?.portals !== undefined ? " checked" : ""}> Fetch login / VPN / admin portals and fingerprint the product</label>
+        <label class="save-option"><input name="jsscan" value="1" type="checkbox"${extras?.offense?.jsSecrets !== undefined ? " checked" : ""}> Fetch the site's own JavaScript and scan for secrets and endpoints</label>
+      </details>
       <details class="mail-options"${page.results?.mail ? " open" : ""}>
         <summary>Email policy details</summary>
         <label class="save-option"><input name="mail" value="1" type="checkbox"${page.results?.mail ? " checked" : ""}> Review mail policy details</label>
@@ -610,6 +710,11 @@ export function reconPage(page: ReconPageData, applySecurityHeaders: (headers: H
       `<li><a href="${RECON_PATH}?t=${encodeURIComponent(domain)}">${escapeHtml(domain)}</a></li>`).join("")}</ul>
   </section>` : "";
   const notice = page.notice ? `<p class="notice" role="status">${escapeHtml(page.notice)}</p>` : "";
+  const monitoring = page.results && !report ? `<section class="panel" aria-labelledby="rt-monitor-title">
+    <h2 id="rt-monitor-title">Scheduled monitoring</h2>
+    <p class="small">A saved target can be re-checked on a schedule. This endpoint reruns passive recon, compares with the last saved snapshot, saves a new one, and returns JSON with any new ports, CVEs, subdomains, lookalikes or findings. Set up a routine to call it; it does not send requests to the target.</p>
+    <p class="small"><code>GET ${escapeHtml(RECON_PATH)}?t=${encodeURIComponent(page.domain)}&amp;monitor=1</code></p>
+  </section>` : "";
   const ipSection = page.ipResults ? redResults + renderIpPki(page.ipResults, observedAt) + renderIpResults(page.ipResults) : "";
   const response = purpleTeamPage({
     title: report ? "Red Team Recon report" : "Red Team Recon",
@@ -623,7 +728,7 @@ export function reconPage(page: ReconPageData, applySecurityHeaders: (headers: H
         ipSection + results)
       : AUTHORIZED_NOTICE + notice +
         `<div class="recon-toolbar">${form}${page.ownConnection ? renderOwnConnection(page.ownConnection) : ""}</div>` +
-        ipSection + results + history + savedDomains,
+        ipSection + results + monitoring + history + savedDomains,
     status: page.status,
   }, applySecurityHeaders);
   if (page.download) response.headers.set("Content-Disposition", `attachment; filename="globe-recon-${page.domain}.html"`);
