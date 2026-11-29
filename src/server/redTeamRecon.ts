@@ -1,5 +1,6 @@
 import { parseReconAddress } from "../reconAddress";
 import { readBoundedText } from "./boundedBody";
+import type { OffenseData } from "./redTeamOffense";
 import { readReconDns, type DnsRecordGroup, type ReconResults } from "./purpleTeamRecon";
 
 // Red Team Recon: an attacker's-eye view built only from public lookups (Cloudflare DNS, Certificate
@@ -59,6 +60,7 @@ export type RedExtras = {
   headers?: HeaderCheck | null;
   wellKnown?: WellKnownCheck | null;
   cves?: CveIntel[] | null;
+  offense?: OffenseData | null;
   limited?: boolean;
 };
 
@@ -77,6 +79,8 @@ export type RedSummary = {
 
 export type TacticGroup = { tactic: string; techniques: { id: string; name: string; findings: RedFinding[] }[] };
 
+export type AttackPath = { id: string; title: string; severity: Severity; steps: string[]; fix: string; findingIds: string[] };
+
 export type RedAssessment = {
   findings: RedFinding[];
   summary: RedSummary;
@@ -84,6 +88,7 @@ export type RedAssessment = {
   tactics: TacticGroup[];
   mail: { provider: string | null; acceptsMail: boolean | null; hosts: string[] };
   tech: string[];
+  attackPaths: AttackPath[];
 };
 
 const rank = (severity: Severity) => SEVERITIES.indexOf(severity);
@@ -104,8 +109,16 @@ export const ATTACK_TECHNIQUES: Record<string, { name: string; tactic: string }>
   "T1592.002": { name: "Gather Victim Host Information: Software", tactic: "Reconnaissance" },
   T1594: { name: "Search Victim-Owned Websites", tactic: "Reconnaissance" },
   T1590: { name: "Gather Victim Network Information", tactic: "Reconnaissance" },
+  T1592: { name: "Gather Victim Host Information", tactic: "Reconnaissance" },
+  T1596: { name: "Search Open Technical Databases", tactic: "Reconnaissance" },
+  "T1593.003": { name: "Search Open Websites/Domains: Code Repositories", tactic: "Reconnaissance" },
+  "T1589.001": { name: "Gather Victim Identity Information: Credentials", tactic: "Reconnaissance" },
+  "T1589.002": { name: "Gather Victim Identity Information: Email Addresses", tactic: "Reconnaissance" },
+  "T1583.001": { name: "Acquire Infrastructure: Domains", tactic: "Resource Development" },
+  "T1552.001": { name: "Unsecured Credentials: Credentials In Files", tactic: "Credential Access" },
+  T1530: { name: "Data from Cloud Storage", tactic: "Collection" },
 };
-const TACTIC_ORDER = ["Reconnaissance", "Resource Development", "Initial Access", "Credential Access"];
+const TACTIC_ORDER = ["Reconnaissance", "Resource Development", "Initial Access", "Credential Access", "Collection"];
 
 export function attackUrl(id: string): string | null {
   return /^T\d{4}(?:\.\d{3})?$/.test(id) ? `https://attack.mitre.org/techniques/${id.replace(".", "/")}/` : null;
@@ -128,7 +141,7 @@ export class LookupBudget {
   }
 }
 
-async function fetchBounded(url: string, maxBytes: number, timeoutMs: number, init: RequestInit = {}) {
+export async function fetchBounded(url: string, maxBytes: number, timeoutMs: number, init: RequestInit = {}) {
   const ctl = new AbortController();
   const timeout = setTimeout(() => ctl.abort(), timeoutMs);
   try {
@@ -862,6 +875,191 @@ function groupTactics(findings: RedFinding[]): TacticGroup[] {
   }));
 }
 
+
+// ---------- Offensive OSINT findings (v3) ----------
+
+function offenseFindings(offense: OffenseData): RedFinding[] {
+  const findings: RedFinding[] = [];
+  const breach = offense.breach;
+  if (breach?.state === "ok" && breach.domain.length) {
+    const credBreaches = breach.domain.filter(item => item.classes.some(cls => /password|credential|auth|security question/i.test(cls)));
+    const stealer = breach.domain.filter(item => item.stealer);
+    const total = breach.domain.reduce((sum, item) => sum + (item.count ?? 0), 0);
+    findings.push({
+      id: "breach-domain",
+      severity: stealer.length ? "high" : credBreaches.length ? "high" : "medium",
+      category: "Leaked credentials",
+      title: `${breach.domain.length} known breach${breach.domain.length === 1 ? "" : "es"} involving this domain`,
+      evidence: `Have I Been Pwned lists ${breach.domain.slice(0, 5).map(item => `${item.title}${item.date ? " (" + item.date.slice(0, 4) + ")" : ""}`).join(", ")}${breach.domain.length > 5 ? ", …" : ""}. ${
+        total ? `About ${total.toLocaleString("en-US")} accounts across them. ` : ""}${credBreaches.length ? "Some exposed passwords or credentials. " : ""}${stealer.length ? "Includes stealer-log data (live credentials). " : ""}`.trim(),
+      action: "Force password resets for affected users, require MFA, and watch for credential stuffing against your login and VPN portals.",
+      technique: "T1589.001",
+    });
+  }
+  const github = offense.github;
+  if (github?.state === "ok" && github.hits.length) {
+    findings.push({
+      id: "github-leak",
+      severity: github.hits.some(hit => hit.terms.some(term => /key|secret|token|password/i.test(term))) ? "high" : "medium",
+      category: "Source-code exposure",
+      title: `${github.totalCount} public GitHub code match${github.totalCount === 1 ? "" : "es"} mention this domain near secret keywords`,
+      evidence: `Top: ${github.hits.slice(0, 4).map(hit => `${hit.repo}/${hit.path}`).join("; ")}${github.hits.length > 4 ? "; …" : ""}. Review each for real secrets before assuming a leak.`,
+      action: "Review these files; if a real secret is present, revoke and rotate it, then add secret scanning to your repos.",
+      technique: "T1593.003",
+    });
+  }
+  const lookalikes = offense.lookalikes;
+  if (lookalikes?.state === "ok" && lookalikes.registered.length) {
+    const mx = lookalikes.mxReady;
+    findings.push({
+      id: "lookalike-domains",
+      severity: mx.length ? "high" : "low",
+      category: "Phishing infrastructure",
+      title: `${lookalikes.registered.length} lookalike domain${lookalikes.registered.length === 1 ? "" : "s"} registered${mx.length ? `, ${mx.length} able to send mail` : ""}`,
+      evidence: `${(mx.length ? mx : lookalikes.registered).slice(0, 6).map(item => `${item.domain} (${item.kind}${item.hasMx ? ", has MX" : ""})`).join(", ")}${lookalikes.registered.length > 6 ? ", …" : ""}. A registered lookalike with MX is ready to send convincing phishing as your brand.`,
+      action: "Monitor and, where you can, defensively register or report these. Enforce DMARC p=reject so spoofing of your real domain fails.",
+      technique: "T1583.001",
+    });
+  }
+  const buckets = offense.buckets;
+  if (buckets?.state === "ok") {
+    const open = buckets.results.filter(result => result.status === "public");
+    if (open.length) findings.push({
+      id: "bucket-public", severity: "critical", category: "Exposed cloud storage",
+      title: `${open.length} public cloud storage bucket${open.length === 1 ? "" : "s"} readable`,
+      evidence: `${open.slice(0, 5).map(result => `${result.provider} ${result.name}`).join(", ")} returned a public listing. Anyone can read the contents.`,
+      action: "Make these buckets private immediately and review what was exposed and who accessed it.", technique: "T1530",
+    });
+    const priv = buckets.results.filter(result => result.status === "exists-private");
+    if (priv.length) findings.push({
+      id: "bucket-exists", severity: "info", category: "Exposed cloud storage",
+      title: `${priv.length} predictable bucket name${priv.length === 1 ? "" : "s"} exist but are private`,
+      evidence: `${priv.slice(0, 6).map(result => `${result.provider} ${result.name}`).join(", ")} exist but deny listing. Confirmed they belong to you and are locked down.`,
+      action: "Confirm ownership and that object-level permissions are also restricted.", technique: "T1530",
+    });
+  }
+  const portals = offense.portals;
+  if (portals?.state === "ok" && portals.results.length) {
+    const reachable = portals.results.filter(result => result.status === "ok");
+    const risky = reachable.filter(result => result.riskyProduct);
+    if (risky.length) findings.push({
+      id: "portal-risky", severity: "high", category: "Remote access",
+      title: `${risky.length} internet-facing remote-access portal${risky.length === 1 ? "" : "s"} on commonly-exploited products`,
+      evidence: `${risky.slice(0, 5).map(result => `${result.host} (${result.product})`).join(", ")}. VPN and gateway products like these appear often in CISA KEV; cross-check the exact version.`,
+      action: "Patch to the latest version, restrict access by IP or SSO, enforce MFA, and check CISA KEV for the product.",
+      technique: "T1133",
+    });
+    const other = reachable.filter(result => !result.riskyProduct && result.product);
+    if (other.length) findings.push({
+      id: "portal-login", severity: "low", category: "Remote access",
+      title: `${other.length} login portal${other.length === 1 ? "" : "s"} identified`,
+      evidence: `${other.slice(0, 6).map(result => `${result.host}${result.product ? " (" + result.product + ")" : ""}`).join(", ")}. Public login pages are prime targets for credential stuffing.`,
+      action: "Require MFA, rate-limit logins, and monitor for password spraying.", technique: "T1133",
+    });
+  }
+  const js = offense.jsSecrets;
+  if (js?.state === "ok") {
+    if (js.secrets.length) findings.push({
+      id: "js-secrets", severity: "critical", category: "Secrets in code",
+      title: `${js.secrets.length} possible secret${js.secrets.length === 1 ? "" : "s"} in public JavaScript`,
+      evidence: `${js.secrets.slice(0, 5).map(secret => `${secret.kind} (${secret.sample}) in ${secret.source}`).join("; ")}. Values are redacted here; verify before rotating.`,
+      action: "Remove secrets from client-side code, rotate any that are real, and move them server-side.", technique: "T1552.001",
+    });
+    if (js.endpoints.length) findings.push({
+      id: "js-endpoints", severity: "low", category: "Attack surface",
+      title: `${js.endpoints.length} internal URL${js.endpoints.length === 1 ? "" : "s"} or API route${js.endpoints.length === 1 ? "" : "s"} in public JavaScript`,
+      evidence: `${js.endpoints.slice(0, 6).map(endpoint => endpoint.value).join(", ")}${js.endpoints.length > 6 ? ", …" : ""}. These reveal internal systems and API shape.`,
+      action: "Confirm these endpoints enforce authentication and are not meant to be internal-only.", technique: "T1592",
+    });
+  }
+  const wayback = offense.wayback;
+  if (wayback?.state === "ok" && wayback.interesting.length) {
+    const sensitive = wayback.interesting.filter(url => url.kind === "sensitive file");
+    findings.push({
+      id: "wayback-urls",
+      severity: sensitive.length ? "medium" : "low",
+      category: "Archived exposure",
+      title: `${wayback.interesting.length} sensitive-looking URL${wayback.interesting.length === 1 ? "" : "s"} in the Wayback Machine`,
+      evidence: `${wayback.interesting.slice(0, 6).map(url => url.url).join(", ")}${wayback.interesting.length > 6 ? ", …" : ""}. Archived by archive.org; Globe did not request them from your site.`,
+      action: "Check whether these paths still exist and are protected; remove any backup, config, or secret files.",
+      technique: "T1596",
+    });
+  }
+  const email = offense.emailPattern;
+  if (email?.state === "ok" && email.format) {
+    findings.push({
+      id: "email-pattern", severity: "info", category: "OSINT",
+      title: `Company email format looks like ${email.format}`,
+      evidence: `Inferred from public commit authors${email.samples.length ? ": " + email.samples.slice(0, 3).join(", ") : ""}. This lets an attacker guess staff addresses for phishing.`,
+      action: "Nothing to fix directly; make sure anti-phishing training and DMARC are in place.", technique: "T1589.002",
+    });
+  }
+  return findings;
+}
+
+// ---------- Attack path chaining ----------
+
+export function buildAttackPaths(findings: RedFinding[]): AttackPath[] {
+  const by = (id: string) => findings.find(finding => finding.id === id || finding.id.startsWith(id));
+  const has = (id: string) => Boolean(by(id));
+  const paths: AttackPath[] = [];
+  const push = (id: string, title: string, steps: string[], fix: string, ids: string[]) => {
+    const present = ids.map(by).filter((finding): finding is RedFinding => Boolean(finding));
+    if (present.length < 2) return;
+    paths.push({ id, title, severity: worstOf(...present.map(finding => finding.severity)), steps, findingIds: present.map(finding => finding.id), fix });
+  };
+  // Phishing chain: weak email auth + a lookalike domain ready to send
+  if (by("email-spoofing") && by("email-spoofing")!.severity !== "info") {
+    push("chain-phishing", "Email-based initial access", [
+      "Weak SPF/DMARC lets mail be spoofed as your domain, or a registered lookalike sends on a similar name.",
+      has("lookalike-domains") ? "Send phishing from the lookalike domain, which passes its own SPF." : "Spoof a trusted internal sender.",
+      has("email-pattern") ? "Address it to real staff using the guessed email format." : "Target published or guessed staff addresses.",
+      has("breach-domain") ? "Reuse passwords from prior breaches for anyone who clicks." : "Harvest credentials from the landing page.",
+    ], "Move DMARC to p=reject, enforce MFA, train staff, and watch for lookalike domains.",
+      ["email-spoofing", "lookalike-domains", "email-pattern", "breach-domain"]);
+  }
+  // Credential stuffing: breach creds + exposed portal
+  push("chain-cred-stuffing", "Credential stuffing into remote access", [
+    "Collect leaked credentials exposed in known breaches of this domain.",
+    "Replay them against the discovered login, VPN, or admin portal.",
+    "A reused password without MFA grants an authenticated foothold.",
+  ], "Force resets for breached accounts, enforce MFA everywhere, and rate-limit and monitor the portals.",
+    ["breach-domain", "portal-risky"]);
+  push("chain-cred-stuffing-login", "Credential stuffing into a login portal", [
+    "Collect leaked credentials from known breaches.",
+    "Replay them against the public login portal.",
+    "Reused passwords without MFA grant access.",
+  ], "Force resets, enforce MFA, and rate-limit logins.", ["breach-domain", "portal-login"]);
+  // Exploit remote access product with a known CVE
+  push("chain-vpn-exploit", "Exploit an internet-facing remote-access appliance", [
+    "A VPN or gateway on a commonly-exploited product is internet-facing.",
+    "An exposed service reports CVEs, some known-exploited.",
+    "Exploiting the appliance gives network access without credentials.",
+  ], "Patch the appliance now (check CISA KEV), restrict access, and enforce MFA.", ["portal-risky", "cves-"]);
+  // Secret-to-pivot: leaked secret (JS or GitHub) + cloud storage / API
+  push("chain-secret-pivot", "Leaked key to data access", [
+    "A secret is exposed in public JavaScript or GitHub code.",
+    has("bucket-public") ? "Use it, or the open bucket, to read stored data." : "Use it against the API routes seen in the JavaScript.",
+    "Pivot further with whatever the key authorizes.",
+  ], "Rotate every exposed secret, lock down storage, and keep secrets server-side.",
+    ["js-secrets", "github-leak", "bucket-public", "js-endpoints"]);
+  // Subdomain takeover to phishing
+  push("chain-takeover-phishing", "Subdomain takeover for trusted phishing", [
+    "A dangling CNAME lets an attacker claim a subdomain of your domain.",
+    "Content hosted there is trusted as yours and bypasses many filters.",
+    has("email-spoofing") ? "Combined with weak email auth, phishing looks fully legitimate." : "Use it to phish staff or customers.",
+  ], "Remove dangling DNS records and tighten DMARC.", ["takeover-", "email-spoofing"]);
+  // Archived secrets
+  push("chain-archived-secrets", "Recover secrets from archived files", [
+    "The Wayback Machine has archived sensitive-looking files for this domain.",
+    "Retrieve .env, .bak or config copies from the archive, not the live site.",
+    "Use any recovered credentials against live systems.",
+  ], "Remove backup/config files from the web root and rotate anything they contained.", ["wayback-urls", "js-endpoints"]);
+  const order = ["critical", "high", "medium", "low", "info"];
+  paths.sort((a, b) => order.indexOf(a.severity) - order.indexOf(b.severity));
+  return paths;
+}
+
 export function assessRed(
   subject: string,
   results: ReconResults | undefined,
@@ -889,6 +1087,7 @@ export function assessRed(
   if (extras.exposure) findings.push(...exposureFindings(extras.exposure, extras.cves));
   if (extras.headers) findings.push(...headerFindings(extras.headers));
   if (extras.wellKnown) findings.push(...wellKnownFindings(extras.wellKnown));
+  if (extras.offense) findings.push(...offenseFindings(extras.offense));
   findings.sort((a, b) => rank(a.severity) - rank(b.severity));
   const counts = Object.fromEntries(SEVERITIES.map(level => [level, findings.filter(item => item.severity === level).length])) as Record<Severity, number>;
   const okHosts = extras.exposure?.filter(host => host.status === "ok") ?? [];
@@ -899,6 +1098,7 @@ export function assessRed(
     tactics: groupTactics(findings),
     mail: mailProfile(results?.dns),
     tech: extras.headers?.status === "ok" ? extras.headers.tech ?? [] : [],
+    attackPaths: buildAttackPaths(findings),
     summary: {
       worst: findings.find(item => item.severity !== "info")?.severity ?? "none",
       counts,
@@ -1016,6 +1216,11 @@ export function redReportMarkdown(
     ...assessment.findings.map(item => `| ${item.severity} | ${cell(item.category)} | ${cell(item.title)} | ${cell(item.evidence)} | ${cell(item.action)} | ${
       item.technique && ATTACK_TECHNIQUES[item.technique] ? `${item.technique} ${ATTACK_TECHNIQUES[item.technique].name}` : ""} |`),
   ];
+  if (assessment.attackPaths.length) {
+    lines.push("", "## Attack paths", "", ...assessment.attackPaths.flatMap(path => [
+      `### [${path.severity}] ${cell(path.title)}`, "", ...path.steps.map((step, index) => `${index + 1}. ${cell(step)}`), `- Fix: ${cell(path.fix)}`, "",
+    ]));
+  }
   if (assessment.tactics.length) {
     lines.push("", "## MITRE ATT&CK mapping", "", ...assessment.tactics.flatMap(group => [
       `- ${group.tactic}`, ...group.techniques.map(technique => `  - ${technique.id} ${technique.name}: ${technique.findings.length} finding${technique.findings.length === 1 ? "" : "s"}`),
@@ -1031,6 +1236,32 @@ export function redReportMarkdown(
       ...(changes.closedPorts.length ? [`- Closed ports: ${changes.closedPorts.join(", ")}`] : []),
       ...(changes.newCves.length ? [`- New CVEs: ${changes.newCves.join(", ")}`] : []),
       ...(changes.newSubdomains.length ? [`- New subdomains: ${changes.newSubdomains.map(cell).join(", ")}`] : []));
+  }
+  const off = extras.offense;
+  if (off?.breach?.state === "ok" && off.breach.domain.length) {
+    lines.push("", "## Breaches (Have I Been Pwned)", "", ...off.breach.domain.map(item => `- ${cell(item.title)}${item.date ? ` (${item.date})` : ""}${item.count ? ` · ~${item.count.toLocaleString("en-US")} accounts` : ""}${item.classes.length ? ` · ${cell(item.classes.join(", "))}` : ""}`));
+  }
+  if (off?.lookalikes?.state === "ok" && off.lookalikes.registered.length) {
+    lines.push("", "## Registered lookalike domains", "", ...off.lookalikes.registered.map(item => `- ${cell(item.domain)} (${cell(item.kind)})${item.hasMx ? " · has MX" : ""}`));
+  }
+  if (off?.buckets?.state === "ok" && off.buckets.results.length) {
+    lines.push("", "## Cloud storage", "", ...off.buckets.results.map(item => `- ${item.provider} ${cell(item.name)} · ${item.status}`));
+  }
+  if (off?.portals?.state === "ok" && off.portals.results.length) {
+    lines.push("", "## Portals", "", ...off.portals.results.map(item => `- ${cell(item.host)} · ${item.product ? cell(item.product) : "unidentified"}${item.riskyProduct ? " (commonly exploited)" : ""}${item.httpStatus ? ` · HTTP ${item.httpStatus}` : " · unreachable"}`));
+  }
+  if (off?.jsSecrets?.state === "ok") {
+    if (off.jsSecrets.secrets.length) lines.push("", "## Secrets in JavaScript (redacted)", "", ...off.jsSecrets.secrets.map(item => `- ${cell(item.kind)}: ${cell(item.sample)} in ${cell(item.source)}`));
+    if (off.jsSecrets.endpoints.length) lines.push("", "## Endpoints in JavaScript", "", ...off.jsSecrets.endpoints.map(item => `- ${cell(item.value)} (${item.kind})`));
+  }
+  if (off?.wayback?.state === "ok" && off.wayback.interesting.length) {
+    lines.push("", "## Wayback URLs", "", ...off.wayback.interesting.map(item => `- ${cell(item.url)} (${cell(item.kind)})`));
+  }
+  if (off?.github?.state === "ok" && off.github.hits.length) {
+    lines.push("", "## GitHub code matches", "", ...off.github.hits.map(item => `- ${cell(item.repo)}/${cell(item.path)}`));
+  }
+  if (off?.emailPattern?.state === "ok" && off.emailPattern.format) {
+    lines.push("", "## Email format", "", `- Likely: ${cell(off.emailPattern.format)}`, ...off.emailPattern.samples.map(sample => `- ${cell(sample)}`));
   }
   if (extras.cves?.length) {
     lines.push("", "## CVE priority (EPSS, CVSS, CISA KEV)", "", ...extras.cves.map(item => `- ${describeCve(item)}${item.summary ? `: ${cell(item.summary)}` : ""}`));
@@ -1058,6 +1289,8 @@ export function redReportJson(
     summary: assessment.summary,
     findings: assessment.findings.map(item => ({ ...item, attack: item.technique ? ATTACK_TECHNIQUES[item.technique] ?? null : null })),
     attack: assessment.tactics.map(group => ({ tactic: group.tactic, techniques: group.techniques.map(t => ({ id: t.id, name: t.name, findings: t.findings.map(f => f.id) })) })),
+    attackPaths: assessment.attackPaths,
+    offense: extras.offense ?? null,
     mail: assessment.mail,
     tech: assessment.tech,
     changes: changes ?? null,

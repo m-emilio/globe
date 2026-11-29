@@ -41,6 +41,16 @@ declare namespace Cloudflare {
 		 * Worker secret only — never client, git, or logs. Create at sam.gov → Account Details.
 		 */
 		SAM_API_KEY?: string;
+		/**
+		 * Have I Been Pwned API key (Worker secret HIBP_API_KEY). Optional.
+		 * Domain breach listing works without it; a key adds per-address lookups. Never commit the value.
+		 */
+		HIBP_API_KEY?: string;
+		/**
+		 * GitHub token for code/commit search (Worker secret GITHUB_SEARCH_TOKEN). Optional.
+		 * Without it, GitHub code search is rate-limited to unusable. Never commit the value.
+		 */
+		GITHUB_SEARCH_TOKEN?: string;
 		/** KV for auth users/sessions, entitlements, and catalog */
 		BILLING_KV: KVNamespace;
 		/** Static assets (public/) — used when run_worker_first is true */
