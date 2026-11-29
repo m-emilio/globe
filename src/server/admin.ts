@@ -77,8 +77,9 @@ import { inspectMailPolicies, normalizeDkimSelector } from "./purpleTeamMail";
 import { inspectPurpleFindings } from "./purpleTeamFindings";
 import { reconCertificatePage, reconPage, type ReconPageData } from "./purpleTeamReconPage";
 import {
-  assessRed, exposureTargets, inspectWebHeaders, lookupExposure, lookupTakeoverHints, redReportResponse, type RedExtras,
+  assessRed, compareRed, redReportResponse, runRedLookups, snapshotExtras, type RedChanges, type RedExtras,
 } from "./redTeamRecon";
+import type { ReconResults } from "./purpleTeamRecon";
 import { globeHeaderFindings } from "./globeHeaderFindings";
 import type { ToolFinding, ToolResult } from "./purpleTeamTools";
 import { operationsPage, type OperationsPageData } from "./securityOperationsPage";
@@ -559,6 +560,18 @@ async function requirePurpleTeamSession(
   return denied ? { ok: false as const, response: denied } : gate;
 }
 
+function redChangesFor(
+  domain: string, results: ReconResults, at: string, previous: { results: ReconResults; at: string } | null,
+): RedChanges | null {
+  if (!previous) return null;
+  const extras = results.red ?? {};
+  const previousExtras = previous.results.red ?? {};
+  return compareRed(
+    { assessment: assessRed(domain, results, extras, at), extras, results },
+    { assessment: assessRed(domain, previous.results, previousExtras, previous.at), extras: previousExtras, results: previous.results, at: previous.at },
+  );
+}
+
 export async function adminPurpleTeamRecon(
   request: Request,
   env: AdminEnv & PurpleTeamBindings,
@@ -603,11 +616,13 @@ export async function adminPurpleTeamRecon(
       const exportFormat = url.searchParams.get("format");
       if (history.selected && (exportFormat === "md" || exportFormat === "json")) {
         const saved = history.selected;
-        return redReportResponse(exportFormat, domain, assessRed(domain, saved.results, {}, saved.at), saved.results, {}, applySecurityHeaders);
+        const extras = saved.results.red ?? {};
+        return redReportResponse(exportFormat, domain, assessRed(domain, saved.results, extras, saved.at), saved.results, extras,
+          applySecurityHeaders, redChangesFor(domain, saved.results, saved.at, history.previous));
       }
       return render({
         domain, snapshot: history.selected ?? undefined, results: history.selected?.results,
-        previous: history.previous, entries: history.entries, download,
+        previous: history.previous, entries: history.entries, download, printable: exportFormat === "html" && Boolean(history.selected),
       });
     } catch {
       return render({ domain, notice: "Snapshot history is unavailable.", status: 503 });
@@ -629,17 +644,21 @@ export async function adminPurpleTeamRecon(
   const input = fields.get("domain") ?? "";
   const formatField = fields.get("format");
   const format = formatField === "md" || formatField === "json" ? formatField : null;
+  const printable = formatField === "html";
+  const wantHeaders = fields.get("headers") === "1";
+  const wantWellKnown = fields.get("wellknown") === "1";
   const address = parseReconAddress(input);
   if (address) {
     const limited = await rateLimitDurable(env, "purple:recon:" + gate.user.id, 6, 60_000, applySecurityHeaders);
     if (limited) return limited;
     const ipResults = await lookupIpRecon(address);
     const unavailable = address.isPublic && !ipResults.routing && ipResults.names === null;
-    const ipExtras: RedExtras = address.isPublic ? { exposure: await lookupExposure([address.value]) } : {};
-    if (!unavailable && (format === "md" || format === "json")) {
+    const ipExtras: RedExtras = address.isPublic
+      ? await runRedLookups(address.value, undefined, { headers: false, wellKnown: false, budget: 12, ipOnly: address.value }) : {};
+    if (!unavailable && format) {
       return redReportResponse(format, address.value, assessRed(address.value, undefined, ipExtras), undefined, ipExtras, applySecurityHeaders);
     }
-    return render({ domain: address.value, ipResults, extras: ipExtras, status: unavailable ? 503 : 200 });
+    return render({ domain: address.value, ipResults, extras: ipExtras, status: unavailable ? 503 : 200, printable });
   }
   const domain = normalizeReconDomain(input);
   if (!domain) {
@@ -662,15 +681,22 @@ export async function adminPurpleTeamRecon(
     domain, results, notice: "Public sources are unavailable. Retry to collect a snapshot.", status: 503,
   });
   results.purpleFindings = await inspectPurpleFindings(domain, results.dns, results.mail?.dkim ?? null);
-  const targets = exposureTargets(results.dns);
-  const [exposure, takeover, headers] = await Promise.all([
-    targets.length ? lookupExposure(targets) : Promise.resolve([]),
-    results.certificates ? lookupTakeoverHints(domain, results.certificates.names).catch(() => null) : Promise.resolve(null),
-    fields.get("headers") === "1" ? inspectWebHeaders(domain) : Promise.resolve(undefined),
-  ]);
-  const extras: RedExtras = { exposure, takeover, ...(headers ? { headers } : {}) };
-  if (format) return redReportResponse(format, domain, assessRed(domain, results, extras), results, extras, applySecurityHeaders);
-  const renderRed = (page: ReconPageData) => render({ ...page, extras });
+  // The base lookups use up to ~23 subrequests (~35 with mail details); keep the red lookups inside the Workers limit.
+  const extras = await runRedLookups(domain, results, {
+    headers: wantHeaders, wellKnown: wantWellKnown, budget: results.mail ? 13 : 25,
+  });
+  results.red = snapshotExtras(extras);
+  if (format) {
+    let previous: { results: ReconResults; at: string } | null = null;
+    try {
+      previous = (await store(domain).reconHistory()).selected;
+    } catch {
+      previous = null;
+    }
+    return redReportResponse(format, domain, assessRed(domain, results, extras), results, extras, applySecurityHeaders,
+      redChangesFor(domain, results, new Date().toISOString(), previous));
+  }
+  const renderRed = (page: ReconPageData) => render({ ...page, extras, printable });
   try {
     if (fields.get("save") === "1") {
       const actor = accountHash(gate.user.fingerprint, readLogPepper(env)) || userSeal(gate.user.id);

@@ -27,7 +27,7 @@ const RED_THEME_CSS = `
       :focus-visible{outline-color:#ffc2c8}
       .authorized{border:1px solid #ff3b4f;border-left-width:6px;background:#2b0b11;color:var(--text)}
       .authorized strong{color:#ff7a88}
-      .sev{display:inline-block;min-width:4.6rem;text-align:center;border-radius:.3rem;padding:.06rem .5rem;font-size:.72rem;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:#fff}
+      .sev{display:inline-block;flex:0 0 auto;white-space:nowrap;min-width:4.6rem;text-align:center;border-radius:.3rem;padding:.06rem .5rem;font-size:.72rem;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:#fff}
       .sev-critical{background:#b3001b}.sev-high{background:#d9341f}.sev-medium{background:#a85b00}.sev-low{background:#6b5a14}.sev-info{background:#3b3b46}
       .sev-none{background:#1f6b4a}
       .rt-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(8rem,1fr));gap:.6rem;margin:.8rem 0}
@@ -39,9 +39,35 @@ const RED_THEME_CSS = `
       .rt-list h3{display:inline;margin:0 0 0 .5rem;font-size:1rem}
       .rt-tag{font-size:.75rem;color:var(--muted);margin-left:.4rem}
       .export-row{display:flex;flex-wrap:wrap;gap:.6rem;margin-top:.6rem}
+      .rt-jump{position:sticky;top:0;z-index:2;display:flex;flex-wrap:nowrap;gap:.4rem;overflow-x:auto;padding:.5rem 0;margin:0 0 .6rem;background:var(--bg);scrollbar-width:none;-webkit-overflow-scrolling:touch}
+      .rt-jump a{flex:0 0 auto;padding:.3rem .7rem;border:1px solid var(--line);border-radius:1rem;text-decoration:none;font-size:.82rem;background:var(--panel)}
+      .rt-grade-row{display:flex;align-items:center;gap:1rem;margin:.6rem 0}
+      .rt-grade{flex:0 0 auto;display:grid;place-items:center;width:3.6rem;height:3.6rem;border-radius:.8rem;font-size:2.1rem;font-weight:900;color:#fff}
+      .grade-A{background:#1f7a4d}.grade-B{background:#4f7a1f}.grade-C{background:#a86b00}.grade-D{background:#c2410c}.grade-F{background:#b3001b}
+      .rt-score{margin:0;color:var(--text)}.rt-score strong{font-size:1.5rem}
+      .rt-head{display:flex;align-items:flex-start;gap:.5rem}.rt-head h3{margin:0;font-size:1rem;line-height:1.35}
+      .rt-meta{margin:.25rem 0}.rt-meta .rt-tag:first-child{margin-left:0}
+      .rt-tactics{display:grid;grid-template-columns:repeat(auto-fit,minmax(14rem,1fr));gap:.6rem;margin-top:.6rem}
+      .rt-tactic{border:1px solid var(--line);border-radius:.6rem;padding:.6rem .8rem;background:#170a0d}
+      .rt-tactic h3{margin:0 0 .3rem;font-size:.95rem;color:#ff7a88}.rt-tactic ul{margin:0;padding-left:1.1rem}
+      .rt-table-wrap{overflow-x:auto;margin:.4rem 0}
+      .rt-cves{border-collapse:collapse;width:100%;font-size:.85rem}
+      .rt-cves th,.rt-cves td{border-bottom:1px solid var(--line);padding:.3rem .45rem;text-align:left;white-space:nowrap}
+      .rt-cves th{color:var(--muted);font-weight:650}
+      .rt-cves .sev{min-width:0}
+      .panel h2[id^="rt-"]{scroll-margin-top:3.4rem}
+      .rt-button{display:inline-flex;align-items:center;min-height:2.5rem;padding:.45rem .75rem;border:1px solid #8c2a36;border-radius:.45rem;background:#3a1219;color:var(--text);font-size:.9rem;font-weight:700;text-decoration:none}
+      .panel>details{border-top:1px solid var(--line);margin-top:.7rem;padding-top:.55rem}
+      .panel>details>summary{font-size:.95rem;padding:.2rem 0}
+      @media(max-width:30rem){
+        h1{font-size:1.9rem}.panel,.notice{padding:.85rem;border-radius:.65rem}
+        .rt-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.rt-metrics dd{font-size:1.25rem}
+        .connection-rows{grid-template-columns:minmax(0,6.5rem) minmax(0,1fr)}
+      }
       @media print{
         :root{color-scheme:light;--bg:#fff;--panel:#fff;--line:#d8c6c8;--text:#201014;--muted:#4a3a3d;--link:#8a1020;--warn:#7c460a;--red:#a00018}
         body{background:#fff}.names li{background:#fff}.rt-metrics div{background:#fff}.authorized{background:#fff}
+        .rt-jump,.rt-button{display:none}.rt-tactic{background:#fff}.rt-list>li{break-inside:avoid}
       }`;
 
 export function purpleTeamPage(

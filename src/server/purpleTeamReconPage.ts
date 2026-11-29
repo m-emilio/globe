@@ -6,7 +6,10 @@ import type { ReconSnapshot, ReconSnapshotInfo } from "./purpleTeamHost";
 import { purpleTeamPage } from "./purpleTeamPage";
 import { RECON_CERTIFICATE_PATH, RECON_PATH, type CertificateResults, type DnsRecordGroup, type LoggedCertificate, type ReconResults } from "./purpleTeamRecon";
 import { escapeHtml } from "./purpleTeamTools";
-import { assessRed, type ExposureHost, type RedAssessment, type RedExtras, type Severity } from "./redTeamRecon";
+import {
+  assessRed, ATTACK_TECHNIQUES, attackUrl, compareRed, cveSeverity, rankCves,
+  type CveIntel, type ExposureHost, type RedAssessment, type RedChanges, type RedExtras, type RedFinding, type Severity,
+} from "./redTeamRecon";
 import { OPERATIONS_PATH, PURPLE_TEAM_ROOT } from "./securityOperationsModel";
 
 type OwnConnection = Omit<ConnectionDetails, "sessionCookie"> & { address: ReconAddress | null };
@@ -24,6 +27,7 @@ export type ReconPageData = {
   ownConnection?: OwnConnection;
   ipResults?: IpRecon;
   extras?: RedExtras;
+  printable?: boolean;
 };
 
 function labelRows(rows: [string, string][]): string {
@@ -312,10 +316,11 @@ export function reconCertificatePage(expected: string, applySecurityHeaders: (he
 }
 
 const SEVERITY_LABELS: Record<Severity, string> = { critical: "Critical", high: "High", medium: "Medium", low: "Low", info: "Info" };
-const RISKY_PORT_NAMES: Record<number, string> = {
-  21: "FTP", 22: "SSH", 23: "Telnet", 25: "SMTP", 80: "HTTP", 135: "MS RPC", 139: "NetBIOS", 443: "HTTPS", 445: "SMB", 1433: "MS SQL",
-  2375: "Docker API", 3306: "MySQL", 3389: "RDP", 5432: "PostgreSQL", 5900: "VNC", 5985: "WinRM", 5984: "CouchDB", 6379: "Redis",
-  9200: "Elasticsearch", 11211: "Memcached", 27017: "MongoDB",
+const PORT_NAMES: Record<number, string> = {
+  21: "FTP", 22: "SSH", 23: "Telnet", 25: "SMTP", 53: "DNS", 80: "HTTP", 110: "POP3", 135: "MS RPC", 139: "NetBIOS", 143: "IMAP",
+  443: "HTTPS", 445: "SMB", 465: "SMTPS", 587: "Submission", 993: "IMAPS", 995: "POP3S", 1433: "MS SQL", 2375: "Docker API",
+  3306: "MySQL", 3389: "RDP", 5432: "PostgreSQL", 5900: "VNC", 5985: "WinRM", 5984: "CouchDB", 6379: "Redis", 9200: "Elasticsearch",
+  10250: "Kubelet API", 11211: "Memcached", 27017: "MongoDB",
 };
 
 function severityBadge(severity: Severity): string {
@@ -323,33 +328,50 @@ function severityBadge(severity: Severity): string {
 }
 
 function techniqueLink(id?: string): string {
-  return id && /^T\d{4}(?:\.\d{3})?$/.test(id)
-    ? `<span class="rt-tag"><a href="https://attack.mitre.org/techniques/${id.replace(".", "/")}/">${id}</a></span>` : "";
+  const url = id ? attackUrl(id) : null;
+  const name = id ? ATTACK_TECHNIQUES[id]?.name : undefined;
+  return url ? `<span class="rt-tag"><a href="${url}">${id}${name ? " " + escapeHtml(name) : ""}</a></span>` : "";
 }
 
-function renderFindingList(findings: RedAssessment["findings"]): string {
+function renderFindingList(findings: RedFinding[]): string {
   return `<ol class="rt-list">${findings.map(item => `<li>
-    ${severityBadge(item.severity)}<h3>${escapeHtml(item.title)}</h3><span class="rt-tag">${escapeHtml(item.category)}</span>${techniqueLink(item.technique)}
+    <div class="rt-head">${severityBadge(item.severity)}<h3>${escapeHtml(item.title)}</h3></div>
+    <p class="rt-meta"><span class="rt-tag">${escapeHtml(item.category)}</span>${techniqueLink(item.technique)}</p>
     <p>${escapeHtml(item.evidence)}</p>
     <p class="small"><strong>Fix</strong> · ${escapeHtml(item.action)}</p>
   </li>`).join("")}</ol>`;
 }
 
-function renderRedSummary(assessment: RedAssessment, subject: string): string {
+function renderJump(hasChanges: boolean, hasEvidence: boolean): string {
+  const links: [string, string][] = [["rt-summary-title", "Summary"], ["rt-entry-title", "Entry points"],
+    ...(hasChanges ? [["rt-changes-title", "Changes"] as [string, string]] : []), ["rt-attack-title", "ATT&amp;CK"],
+    ["rt-profile-title", "Profile"], ["rt-live-title", "Exposure"], ["rt-export-title", "Export"],
+    ...(hasEvidence ? [["rt-evidence-title", "Evidence"] as [string, string]] : [])];
+  return `<nav class="rt-jump" aria-label="Jump to section">${links.map(([id, label]) => `<a href="#${id}">${label}</a>`).join("")}</nav>`;
+}
+
+function renderRedSummary(assessment: RedAssessment, subject: string, extras: RedExtras | undefined): string {
   const { summary } = assessment;
   const value = (count: number | null) => count === null ? "Not run" : String(count);
   return `<section class="panel" aria-labelledby="rt-summary-title">
     <h2 id="rt-summary-title">Attack surface summary · <code>${escapeHtml(subject)}</code></h2>
-    <p><span class="sev sev-${summary.worst}">${summary.worst === "none" ? "No actionable findings" : "Worst · " + SEVERITY_LABELS[summary.worst]}</span></p>
+    <div class="rt-grade-row">
+      <div class="rt-grade grade-${summary.grade}" aria-label="Risk grade ${summary.grade}">${summary.grade}</div>
+      <div><p class="rt-score"><strong>${summary.score}</strong>/100 risk score</p>
+        <p><span class="sev sev-${summary.worst}">${summary.worst === "none" ? "No actionable findings" : "Worst · " + SEVERITY_LABELS[summary.worst]}</span></p></div>
+    </div>
     <dl class="rt-metrics">
-      <div><dt>Subdomains in CT logs</dt><dd>${value(summary.subdomains)}</dd></div>
-      <div><dt>Open ports</dt><dd>${value(summary.openPorts)}</dd></div>
-      <div><dt>Known CVEs</dt><dd>${value(summary.cves)}</dd></div>
-      <div><dt>Takeover candidates</dt><dd>${value(summary.takeoverCandidates)}</dd></div>
       <div><dt>Critical / High</dt><dd>${summary.counts.critical} / ${summary.counts.high}</dd></div>
       <div><dt>Medium / Low</dt><dd>${summary.counts.medium} / ${summary.counts.low}</dd></div>
+      <div><dt>Subdomains in CT</dt><dd>${value(summary.subdomains)}</dd></div>
+      <div><dt>IPs checked</dt><dd>${value(summary.addressesChecked)}</dd></div>
+      <div><dt>Open ports</dt><dd>${value(summary.openPorts)}</dd></div>
+      <div><dt>CVEs / KEV</dt><dd>${value(summary.cves)}${summary.kev ? " / " + summary.kev : ""}</dd></div>
+      <div><dt>Takeover risks</dt><dd>${value(summary.takeoverCandidates)}</dd></div>
     </dl>
-    <p class="small">Sources · Cloudflare Public DNS, Certificate Transparency (Cert Spotter), Shodan InternetDB. Open ports and CVEs come from Shodan's passive data and may be out of date.</p>
+    <p class="small">Grade A ≥ 90, B ≥ 80, C ≥ 65, D ≥ 50, F below. Each critical costs 30 points, high 15, medium 6, low 2.
+      ${extras?.collectedAt ? `Live lookups ${escapeHtml(extras.collectedAt.replace("T", " ").slice(0, 16))} UTC.` : ""}
+      ${extras?.limited ? " Some lookups were capped to stay inside the Worker request limit." : ""}</p>
   </section>`;
 }
 
@@ -364,17 +386,90 @@ function renderEntryPoints(assessment: RedAssessment): string {
   </section>`;
 }
 
-function portLabel(port: number): string {
-  return RISKY_PORT_NAMES[port] ? `${port} ${RISKY_PORT_NAMES[port]}` : String(port);
+function renderChanges(changes: RedChanges): string {
+  const delta = changes.scoreAfter - changes.scoreBefore;
+  const list = (label: string, items: string[]) => items.length
+    ? `<li><strong>${label}</strong> · ${items.map(item => `<code>${escapeHtml(item)}</code>`).join(" ")}</li>` : "";
+  const rows = [
+    ...changes.newFindings.map(item => `<li>${severityBadge(item.severity)} <strong>New</strong> · ${escapeHtml(item.title)}</li>`),
+    ...changes.worse.map(item => `<li>${severityBadge(item.finding.severity)} <strong>Worse</strong> (was ${SEVERITY_LABELS[item.before]}) · ${escapeHtml(item.finding.title)}</li>`),
+    ...changes.resolved.map(item => `<li><span class="sev sev-none">Fixed</span> ${escapeHtml(item.title)} <span class="small">(was ${SEVERITY_LABELS[item.severity]})</span></li>`),
+    ...changes.better.map(item => `<li><span class="sev sev-none">Better</span> ${escapeHtml(item.finding.title)} <span class="small">(was ${SEVERITY_LABELS[item.before]})</span></li>`),
+    list("New open ports", changes.newPorts), list("Closed ports", changes.closedPorts), list("New CVEs", changes.newCves),
+    list("New subdomains", changes.newSubdomains), list("Subdomains gone", changes.removedSubdomains),
+  ].filter(Boolean);
+  return `<section class="panel" aria-labelledby="rt-changes-title">
+    <h2 id="rt-changes-title">What changed since last time</h2>
+    <p class="small">Compared with the snapshot from ${snapshotTime(changes.since)}. Score ${changes.scoreBefore} → ${changes.scoreAfter}
+      (${delta > 0 ? "+" + delta + ", better" : delta < 0 ? delta + ", worse" : "no change"}).
+      ${changes.comparableExposure ? "" : " Ports and CVEs were not in the earlier snapshot, so they are not compared."}
+      ${changes.optionalDiffer ? " The optional header or security.txt checks ran in only one of the two runs, which also moves the score." : ""}</p>
+    ${rows.length ? `<ul class="rows">${rows.join("")}</ul>` : "<p>No new, fixed, or changed findings.</p>"}
+  </section>`;
 }
 
-function renderExposureHosts(hosts: ExposureHost[]): string {
+function renderAttack(assessment: RedAssessment): string {
+  return `<section class="panel" aria-labelledby="rt-attack-title">
+    <h2 id="rt-attack-title">MITRE ATT&amp;CK mapping</h2>
+    ${assessment.tactics.length ? `<details open><summary>${assessment.tactics.length} tactic${assessment.tactics.length === 1 ? "" : "s"} ·
+      ${assessment.tactics.reduce((total, group) => total + group.techniques.length, 0)} techniques</summary>
+      <div class="rt-tactics">${assessment.tactics.map(group => `<div class="rt-tactic">
+        <h3>${escapeHtml(group.tactic)}</h3>
+        <ul>${group.techniques.map(technique => `<li><a href="${attackUrl(technique.id)}">${technique.id}</a> ${escapeHtml(technique.name)}
+          <span class="small">· ${technique.findings.length} finding${technique.findings.length === 1 ? "" : "s"},
+          worst ${SEVERITY_LABELS[technique.findings[0].severity]}</span></li>`).join("")}</ul>
+      </div>`).join("")}</div></details>`
+      : "<p>No actionable findings map to ATT&amp;CK techniques.</p>"}
+  </section>`;
+}
+
+function renderProfile(assessment: RedAssessment, extras: RedExtras | undefined): string {
+  const wellKnown = extras?.wellKnown;
+  const securityText = !wellKnown ? "Not run. Tick the security.txt box to read it."
+    : { present: "Published" + (wellKnown.securityExpires ? ` · expires ${wellKnown.securityExpires}` : ""), expired: `Expired ${wellKnown.securityExpires ?? ""}`,
+      missing: "Not found", unavailable: "Could not be fetched" }[wellKnown.securityTxt];
+  const robotsText = !wellKnown ? "Not run." : { present: "Published", missing: "Not found", unavailable: "Could not be fetched" }[wellKnown.robots] +
+    (wellKnown.sensitivePaths.length ? ` · ${wellKnown.sensitivePaths.length} sensitive-looking Disallow paths` : "");
+  return `<section class="panel" aria-labelledby="rt-profile-title">
+    <h2 id="rt-profile-title">Target profile</h2>
+    <dl class="connection-rows">
+      <dt>Mail provider</dt><dd>${escapeHtml(assessment.mail.provider ?? (assessment.mail.acceptsMail === false ? "No MX records" : "Unknown"))}</dd>
+      ${assessment.mail.hosts.length ? `<dt>MX hosts</dt><dd>${assessment.mail.hosts.map(host => `<code>${escapeHtml(host)}</code>`).join(" ")}</dd>` : ""}
+      <dt>Web technology</dt><dd>${extras?.headers === undefined ? "Not run. Tick the headers box to fingerprint it."
+        : extras.headers === null || extras.headers.status === "unreachable" ? "HTTPS site could not be fetched"
+        : assessment.tech.length ? assessment.tech.map(escapeHtml).join(", ") : "Nothing identifiable from response headers"}</dd>
+      <dt>security.txt</dt><dd>${escapeHtml(securityText)}</dd>
+      <dt>robots.txt</dt><dd>${escapeHtml(robotsText)}</dd>
+    </dl>
+    ${wellKnown?.sensitivePaths.length ? `<p class="small">Listed in robots.txt (not requested by Globe) · ${wellKnown.sensitivePaths.map(path => `<code>${escapeHtml(path)}</code>`).join(" ")}</p>` : ""}
+  </section>`;
+}
+
+function portLabel(port: number): string {
+  return PORT_NAMES[port] ? `${port} ${PORT_NAMES[port]}` : String(port);
+}
+
+function renderCves(ids: string[], intel: Map<string, CveIntel>): string {
+  const ranked = rankCves(ids.map(id => intel.get(id) ?? { id, cvss: null, epss: null, kev: null, summary: null }));
+  return `<div class="rt-table-wrap"><table class="rt-cves"><thead><tr><th>CVE</th><th>Priority</th><th>KEV</th><th>EPSS</th><th>CVSS</th></tr></thead><tbody>
+    ${ranked.slice(0, 15).map(item => `<tr>
+      <td><a href="https://nvd.nist.gov/vuln/detail/${escapeHtml(item.id)}"><code>${escapeHtml(item.id)}</code></a></td>
+      <td>${severityBadge(cveSeverity(intel.get(item.id)))}</td>
+      <td>${item.kev === true ? "<strong>Yes</strong>" : item.kev === false ? "No" : "–"}</td>
+      <td>${item.epss === null ? "–" : (item.epss * 100).toFixed(1) + "%"}</td>
+      <td>${item.cvss === null ? "–" : item.cvss.toFixed(1)}</td>
+    </tr>`).join("")}
+  </tbody></table></div>${ranked.length > 15 ? `<p class="small">Showing the top 15 of ${ranked.length}.</p>` : ""}`;
+}
+
+function renderExposureHosts(hosts: ExposureHost[], cves: CveIntel[] | null | undefined): string {
+  const intel = new Map((cves ?? []).map(item => [item.id, item]));
   return `<ul class="rows">${hosts.map(host => `<li>
-    <strong><code>${escapeHtml(host.address)}</code></strong>
-    ${host.status === "unavailable" ? '<span class="status unknown">Lookup unavailable</span>'
-      : host.status === "none" ? '<span class="status">No Shodan data</span>' : `
+    <strong><code>${escapeHtml(host.address)}</code></strong>${host.names?.length ? ` <span class="small">← ${host.names.map(escapeHtml).join(", ")}</span>` : ""}
+    ${host.status === "unavailable" ? ' <span class="status unknown">Lookup unavailable</span>'
+      : host.status === "none" ? ' <span class="status">No Shodan data</span>' : `
     <p>Ports · ${host.ports.length ? host.ports.map(port => `<code>${escapeHtml(portLabel(port))}</code>`).join(" ") : "none listed"}</p>
-    <p>CVEs · ${host.vulns.length ? host.vulns.map(id => `<a href="https://nvd.nist.gov/vuln/detail/${escapeHtml(id)}"><code>${escapeHtml(id)}</code></a>`).join(" ") : "none listed"}</p>
+    ${host.vulns.length ? renderCves(host.vulns, intel) : "<p>CVEs · none listed</p>"}
     ${host.tags.length ? `<p class="small">Tags · ${host.tags.map(escapeHtml).join(", ")}</p>` : ""}
     ${host.hostnames.length ? `<p class="small">Hostnames · ${host.hostnames.map(escapeHtml).join(", ")}</p>` : ""}`}
   </li>`).join("")}</ul>`;
@@ -383,44 +478,53 @@ function renderExposureHosts(hosts: ExposureHost[]): string {
 function renderLiveChecks(extras: RedExtras | undefined, snapshot: boolean): string {
   if (!extras) {
     return `<section class="panel" aria-labelledby="rt-live-title"><h2 id="rt-live-title">Live exposure checks</h2>
-      <p>${snapshot ? "Saved snapshots hold DNS, certificate, and mail data only. Run recon again for ports, CVEs, takeover, and header checks."
+      <p>${snapshot ? "This older snapshot was saved before exposure data was stored. Run recon again for ports, CVEs, takeover, and header checks."
         : "Run recon to check exposed ports, CVEs, and subdomain takeover."}</p></section>`;
   }
+  const hosts = extras.exposure ?? null;
   const exposure = extras.exposure === undefined ? ""
-    : `<h3>Exposed ports and CVEs · Shodan InternetDB</h3>${extras.exposure === null || !extras.exposure.length
-      ? "<p>No public addresses to check, or the lookup is unavailable.</p>" : renderExposureHosts(extras.exposure)}`;
+    : `<details open><summary>Exposed ports and CVEs · Shodan InternetDB${hosts?.length ? ` (${hosts.length} IP${hosts.length === 1 ? "" : "s"})` : ""}</summary>
+      ${hosts === null || !hosts.length ? "<p>No public addresses to check, or the lookup is unavailable.</p>" : renderExposureHosts(hosts, extras.cves)}
+      ${extras.cves === null ? '<p class="small">CVE scoring sources were unavailable, so CVEs are ranked by count only.</p>'
+        : extras.cves?.length ? '<p class="small">Priority uses CISA KEV, FIRST EPSS (chance of exploitation in 30 days) and CVSS from Shodan CVEDB.</p>' : ""}
+    </details>`;
   const takeover = extras.takeover === undefined ? ""
-    : `<h3>Subdomain takeover hints · DNS</h3>${extras.takeover === null ? "<p>Lookup unavailable.</p>"
-      : `<p class="small">Checked ${extras.takeover.checked} logged subdomain${extras.takeover.checked === 1 ? "" : "s"} for CNAMEs.</p>
+    : `<details${extras.takeover?.hints.some(hint => hint.state === "dangling") ? " open" : ""}><summary>Subdomain takeover hints · DNS</summary>${extras.takeover === null ? "<p>Lookup unavailable.</p>"
+      : `<p class="small">Checked ${extras.takeover.checked} logged subdomain${extras.takeover.checked === 1 ? "" : "s"}, interesting names first${
+        extras.takeover.skipped ? `; ${extras.takeover.skipped} more not checked (request limit)` : ""}.</p>
         ${extras.takeover.hints.length ? `<ul class="rows">${extras.takeover.hints.map(hint => `<li>
           ${hint.state === "dangling" ? '<span class="sev sev-high">Dangling</span>' : '<span class="sev sev-info">Delegated</span>'}
           <code>${escapeHtml(hint.name)}</code> → <code>${escapeHtml(hint.target)}</code>${hint.service ? " · " + escapeHtml(hint.service) : ""}
-        </li>`).join("")}</ul>` : "<p>No dangling or third-party CNAMEs found among them.</p>"}`}`;
-  const headers = extras.headers === undefined ? '<h3>Web headers</h3><p class="small">Not run. Tick the headers box to send one HTTPS request to the target.</p>'
-    : `<h3>Web headers · one HTTPS request</h3>${extras.headers === null || extras.headers.status === "unreachable"
+        </li>`).join("")}</ul>` : "<p>No dangling or third-party CNAMEs found among them.</p>"}`}</details>`;
+  const headers = extras.headers === undefined ? '<details><summary>Web headers</summary><p class="small">Not run. Tick the headers box to send one HTTPS request to the target.</p></details>'
+    : `<details><summary>Web headers · one HTTPS request</summary>${extras.headers === null || extras.headers.status === "unreachable"
       ? "<p>The HTTPS site could not be fetched.</p>"
       : `<p class="small">HTTP status ${extras.headers.httpStatus}.</p>
-        ${extras.headers.missing.length || extras.headers.weak.length ? `<ul class="rows">${[...extras.headers.missing.map(name => "Missing · " + name), ...extras.headers.weak].map(text => `<li>${escapeHtml(text)}</li>`).join("")}</ul>` : "<p>No header gaps found.</p>"}`}`;
+        ${extras.headers.missing.length || extras.headers.weak.length ? `<ul class="rows">${[...extras.headers.missing.map(name => "Missing · " + name), ...extras.headers.weak].map(text => `<li>${escapeHtml(text)}</li>`).join("")}</ul>` : "<p>No header gaps found.</p>"}`}</details>`;
   return `<section class="panel" aria-labelledby="rt-live-title"><h2 id="rt-live-title">Live exposure checks</h2>${exposure}${takeover}${headers}</section>`;
 }
 
-function renderExport(page: ReconPageData): string {
+function renderExport(page: ReconPageData, extras: RedExtras | undefined): string {
   if (!page.results && !page.ipResults) return "";
   const subject = escapeHtml(page.domain);
   const viaSnapshot = page.snapshot && !page.extras && page.results;
   const buttons = viaSnapshot
-    ? `<a href="${snapshotLink(page.domain, page.snapshot!.id)}&amp;format=md">Download Markdown</a>
-       <a href="${snapshotLink(page.domain, page.snapshot!.id)}&amp;format=json">Download JSON</a>`
+    ? `<a class="rt-button" href="${snapshotLink(page.domain, page.snapshot!.id)}&amp;format=html">Printable report</a>
+       <a class="rt-button" href="${snapshotLink(page.domain, page.snapshot!.id)}&amp;format=md">Markdown</a>
+       <a class="rt-button" href="${snapshotLink(page.domain, page.snapshot!.id)}&amp;format=json">JSON</a>`
     : `<form method="post" action="${RECON_PATH}" class="export-row">
          <input type="hidden" name="domain" value="${subject}">
          ${page.results?.mail ? '<input type="hidden" name="mail" value="1">' : ""}
-         ${page.extras?.headers !== undefined ? '<input type="hidden" name="headers" value="1">' : ""}
-         <button type="submit" name="format" value="md" class="secondary">Export Markdown</button>
-         <button type="submit" name="format" value="json" class="secondary">Export JSON</button>
+         ${extras?.headers !== undefined ? '<input type="hidden" name="headers" value="1">' : ""}
+         ${extras?.wellKnown !== undefined ? '<input type="hidden" name="wellknown" value="1">' : ""}
+         <button type="submit" name="format" value="html" class="secondary">Printable report</button>
+         <button type="submit" name="format" value="md" class="secondary">Markdown</button>
+         <button type="submit" name="format" value="json" class="secondary">JSON</button>
        </form>`;
   return `<section class="panel" aria-labelledby="rt-export-title">
     <h2 id="rt-export-title">Export findings</h2>
-    <p class="small">${viaSnapshot ? "Exports this saved snapshot." : "Exporting runs the same lookups again and downloads the report."}</p>
+    <p class="small">${viaSnapshot ? "Exports this saved snapshot, including its exposure data." : "Exporting runs the same lookups again."}
+      On iPhone, open the printable report and use Share → Print or Save to Files.</p>
     <div class="export-row">${buttons}</div>
   </section>`;
 }
@@ -428,32 +532,49 @@ function renderExport(page: ReconPageData): string {
 const AUTHORIZED_NOTICE = `<section class="panel authorized" role="note" aria-labelledby="authorized-title">
   <h2 id="authorized-title">Authorized targets only</h2>
   <p><strong>Only assess domains and addresses you own or have written permission to test.</strong>
-  This page uses passive public lookups: DNS, Certificate Transparency, and Shodan InternetDB. The optional headers check sends one ordinary HTTPS request.
-  It never scans ports, guesses passwords, or exploits anything.</p>
+  This page uses passive public lookups: DNS, Certificate Transparency, Shodan InternetDB and CVE scoring feeds. The optional
+  boxes send ordinary HTTPS requests for the home page, security.txt and robots.txt.
+  It never scans ports, requests hidden paths, guesses passwords, or exploits anything.</p>
 </section>`;
+
+// Reports expand every collapsible section so nothing is hidden when printed or saved.
+function openAll(html: string): string {
+  return html.replace(/<details(?![^>]*\sopen)/g, "<details open");
+}
 
 export function reconPage(page: ReconPageData, applySecurityHeaders: (headers: Headers) => void): Response {
   const observedAt = page.snapshot?.at ?? new Date().toISOString();
   const subject = page.domain;
-  const redAssessment = page.results ? assessRed(subject, page.results, page.extras ?? {}, observedAt)
-    : page.ipResults ? assessRed(subject, undefined, page.extras ?? {}, observedAt) : null;
+  const extras = page.extras ?? page.results?.red;
+  const redAssessment = page.results ? assessRed(subject, page.results, extras ?? {}, observedAt)
+    : page.ipResults ? assessRed(subject, undefined, extras ?? {}, observedAt) : null;
+  const previousExtras = page.previous?.results.red ?? {};
+  const changes = redAssessment && page.results && page.previous ? compareRed(
+    { assessment: redAssessment, extras: extras ?? {}, results: page.results },
+    { assessment: assessRed(subject, page.previous.results, previousExtras, page.previous.at), extras: previousExtras, results: page.previous.results, at: page.previous.at },
+  ) : null;
+  const report = page.download || page.printable;
   const redResults = redAssessment
-    ? renderRedSummary(redAssessment, subject) + renderEntryPoints(redAssessment) + renderLiveChecks(page.extras, Boolean(page.snapshot)) + renderExport(page)
+    ? (report ? "" : renderJump(Boolean(changes), Boolean(page.results))) +
+      renderRedSummary(redAssessment, subject, extras) + renderEntryPoints(redAssessment) + (changes ? renderChanges(changes) : "") +
+      renderAttack(redAssessment) + renderProfile(redAssessment, extras) + renderLiveChecks(extras, Boolean(page.snapshot)) +
+      (report ? "" : renderExport(page, extras))
     : "";
-  const downloadRed = redAssessment ? renderRedSummary(redAssessment, subject) + renderEntryPoints(redAssessment) : "";
+  const evidence = page.results ? `<section class="panel" aria-labelledby="rt-evidence-title">
+    <h2 id="rt-evidence-title">Raw evidence</h2>
+    <details${report ? " open" : ""}><summary>CA and PKI analysis</summary>
+      ${renderPkiFacts(page.results.dns.find(record => record.label === "CAA") ?? null, page.results.certificates, observedAt)}</details>
+    <details${report ? " open" : ""}><summary>DNS records and certificate logs</summary>
+      <div class="recon-results">${renderDns(page.results.dns)}${renderCertificateLog(page.results.certificates, observedAt)}</div></details>
+    ${page.results.mail ? `<details${report ? " open" : ""}><summary>Email policy details</summary>${renderMail(page.results.mail)}</details>` : ""}
+    ${page.previous ? `<details${report ? " open" : ""}><summary>DNS and certificate changes</summary>${renderComparison(page.results, page.previous)}</details>` : ""}
+  </section>` : "";
   const results = page.results
     ? `${page.snapshot ? `<section class="panel"><h2>${escapeHtml(page.domain)}</h2>
       <p class="small">Saved ${snapshotTime(page.snapshot.at)}</p>
-      ${!page.download ? `<a href="${snapshotLink(page.domain, page.snapshot.id)}&amp;download=1">Download report</a>` : ""}
+      ${!report ? `<a href="${snapshotLink(page.domain, page.snapshot.id)}&amp;download=1">Download HTML report</a>` : ""}
     </section>` : ""}
-    ${page.download ? downloadRed : redResults}
-    <section class="panel" aria-labelledby="pki-title">
-      <h2 id="pki-title">CA and PKI analysis</h2>
-      ${renderPkiFacts(page.results.dns.find(record => record.label === "CAA") ?? null, page.results.certificates, observedAt)}
-    </section>
-    <div class="recon-results">${renderDns(page.results.dns)}${renderCertificateLog(page.results.certificates, observedAt)}</div>
-    ${page.results.mail ? renderMail(page.results.mail) : ""}
-    ${page.previous ? renderComparison(page.results, page.previous) : ""}`
+    ${redResults}${evidence}`
     : "";
   const form = `<section class="panel">
     <form class="domain-form" method="post" action="${RECON_PATH}" aria-describedby="recon-help">
@@ -463,8 +584,9 @@ export function reconPage(page: ReconPageData, applySecurityHeaders: (headers: H
           maxlength="254" autocomplete="off" autocapitalize="none" spellcheck="false" required>
         <button type="submit">Run red team recon</button>
       </div>
-      <label class="save-option"><input name="save" value="1" type="checkbox"> Save domain snapshot</label>
-      <label class="save-option"><input name="headers" value="1" type="checkbox"${page.extras?.headers !== undefined ? " checked" : ""}> Also check web security headers (sends one HTTPS request to the target)</label>
+      <label class="save-option"><input name="save" value="1" type="checkbox"> Save snapshot (keeps exposure data for change tracking)</label>
+      <label class="save-option"><input name="headers" value="1" type="checkbox"${extras?.headers !== undefined ? " checked" : ""}> Check web headers and technology (one HTTPS request to the target)</label>
+      <label class="save-option"><input name="wellknown" value="1" type="checkbox"${extras?.wellKnown !== undefined ? " checked" : ""}> Read security.txt and robots.txt (two HTTPS requests)</label>
       <details class="mail-options"${page.results?.mail ? " open" : ""}>
         <summary>Email policy details</summary>
         <label class="save-option"><input name="mail" value="1" type="checkbox"${page.results?.mail ? " checked" : ""}> Review mail policy details</label>
@@ -472,15 +594,15 @@ export function reconPage(page: ReconPageData, applySecurityHeaders: (headers: H
         <div class="query"><input id="selector" name="selector" value="${escapeHtml(page.results?.mail?.dkim?.selector ?? "")}"
           maxlength="63" placeholder="selector1" autocomplete="off" spellcheck="false"></div>
       </details>
-      <p id="recon-help" class="small">Passive attacker\u2019s-eye recon: public DNS, certificate log subdomains, Shodan InternetDB ports and CVEs, takeover hints, and email spoofability.</p>
+      <p id="recon-help" class="small">Passive attacker\u2019s-eye recon: certificate-log subdomains, Shodan ports and CVEs ranked by EPSS and CISA KEV, takeover hints, email spoofability, ATT&amp;CK mapping and change tracking.</p>
     </form>
   </section>`;
   const history = page.entries?.length
     ? `<section class="panel" aria-labelledby="history-title">
-      <h2 id="history-title">Snapshot history</h2>
+      <details${page.entries.length <= 3 ? " open" : ""}><summary>Snapshot history (${page.entries.length})</summary>
       <ul class="rows">${page.entries.map(entry => `<li><a href="${snapshotLink(page.domain, entry.id)}"${
         entry.id === page.snapshot?.id ? ' aria-current="page"' : ""}>${snapshotTime(entry.at)}</a>
-        <small> · Saved by ${escapeHtml(entry.by.slice(0, 12))}</small></li>`).join("")}</ul>
+        <small> · Saved by ${escapeHtml(entry.by.slice(0, 12))}</small></li>`).join("")}</ul></details>
     </section>` : "";
   const savedDomains = page.savedDomains?.length ? `<section class="panel" aria-labelledby="saved-domains-title">
     <h2 id="saved-domains-title">Recently saved domains</h2>
@@ -488,16 +610,20 @@ export function reconPage(page: ReconPageData, applySecurityHeaders: (headers: H
       `<li><a href="${RECON_PATH}?t=${encodeURIComponent(domain)}">${escapeHtml(domain)}</a></li>`).join("")}</ul>
   </section>` : "";
   const notice = page.notice ? `<p class="notice" role="status">${escapeHtml(page.notice)}</p>` : "";
+  const ipSection = page.ipResults ? redResults + renderIpPki(page.ipResults, observedAt) + renderIpResults(page.ipResults) : "";
   const response = purpleTeamPage({
-    title: page.download ? "Red Team Recon report" : "Red Team Recon",
+    title: report ? "Red Team Recon report" : "Red Team Recon",
     theme: "red",
-    navigation: page.download ? "" : `
+    navigation: report ? "" : `
       ${page.domain ? `<a href="${RECON_PATH}">Recon home</a>` : ""}
       <a href="${RECON_CERTIFICATE_PATH}">Certificate inspector</a><a href="${OPERATIONS_PATH}">Globe operations</a>
       <a href="${PURPLE_TEAM_ROOT}">Purple Team Recon (original)</a>`,
-    content: page.download ? results : AUTHORIZED_NOTICE + notice +
-      `<div class="recon-toolbar">${form}${page.ownConnection ? renderOwnConnection(page.ownConnection) : ""}</div>` +
-      (page.ipResults ? redResults + renderIpPki(page.ipResults, observedAt) + renderIpResults(page.ipResults) : "") + results + history + savedDomains,
+    content: report
+      ? openAll(`<p class="small rt-report-meta">${escapeHtml(subject)} · generated ${escapeHtml(new Date().toISOString().replace("T", " ").slice(0, 16))} UTC · authorized assessment, passive lookups only</p>` +
+        ipSection + results)
+      : AUTHORIZED_NOTICE + notice +
+        `<div class="recon-toolbar">${form}${page.ownConnection ? renderOwnConnection(page.ownConnection) : ""}</div>` +
+        ipSection + results + history + savedDomains,
     status: page.status,
   }, applySecurityHeaders);
   if (page.download) response.headers.set("Content-Disposition", `attachment; filename="globe-recon-${page.domain}.html"`);
