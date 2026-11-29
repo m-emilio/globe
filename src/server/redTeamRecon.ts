@@ -3,8 +3,9 @@ import { readBoundedText } from "./boundedBody";
 import { readReconDns, type DnsRecordGroup, type ReconResults } from "./purpleTeamRecon";
 
 // Red Team Recon: an attacker's-eye view built only from public lookups (Cloudflare DNS, Certificate
-// Transparency, Shodan InternetDB) plus one optional HTTPS request to the target. Nothing here probes
-// ports, guesses passwords, or exploits anything. For authorized assessments only.
+// Transparency, Shodan InternetDB, FIRST EPSS, Shodan CVEDB, CISA KEV) plus optional, opt-in HTTPS
+// requests to the target's home page, security.txt and robots.txt. Nothing here probes ports, guesses
+// passwords, requests sensitive paths, or exploits anything. For authorized assessments only.
 
 export type Severity = "critical" | "high" | "medium" | "low" | "info";
 export const SEVERITIES: Severity[] = ["critical", "high", "medium", "low", "info"];
@@ -26,6 +27,7 @@ export type ExposureHost = {
   vulns: string[];
   hostnames: string[];
   tags: string[];
+  names?: string[];
 };
 
 export type TakeoverHint = {
@@ -36,65 +38,135 @@ export type TakeoverHint = {
 };
 
 export type HeaderCheck =
-  | { status: "ok"; httpStatus: number; missing: string[]; weak: string[]; disclosure: string[]; downgrade: boolean }
+  | { status: "ok"; httpStatus: number; missing: string[]; weak: string[]; disclosure: string[]; downgrade: boolean; tech?: string[] }
   | { status: "unreachable" };
 
+export type CveIntel = { id: string; cvss: number | null; epss: number | null; kev: boolean | null; summary: string | null };
+
+export type WellKnownCheck = {
+  securityTxt: "present" | "expired" | "missing" | "unavailable";
+  securityExpires: string | null;
+  securityContact: boolean;
+  robots: "present" | "missing" | "unavailable";
+  sensitivePaths: string[];
+};
+
 export type RedExtras = {
+  version?: 2;
+  collectedAt?: string;
   exposure?: ExposureHost[] | null;
-  takeover?: { checked: number; hints: TakeoverHint[] } | null;
+  takeover?: { checked: number; hints: TakeoverHint[]; skipped?: number } | null;
   headers?: HeaderCheck | null;
+  wellKnown?: WellKnownCheck | null;
+  cves?: CveIntel[] | null;
+  limited?: boolean;
 };
 
 export type RedSummary = {
   worst: Severity | "none";
   counts: Record<Severity, number>;
+  score: number;
+  grade: "A" | "B" | "C" | "D" | "F";
   subdomains: number | null;
   addressesChecked: number | null;
   openPorts: number | null;
   cves: number | null;
+  kev: number | null;
   takeoverCandidates: number | null;
 };
 
-export type RedAssessment = { findings: RedFinding[]; summary: RedSummary; entryPoints: RedFinding[] };
+export type TacticGroup = { tactic: string; techniques: { id: string; name: string; findings: RedFinding[] }[] };
+
+export type RedAssessment = {
+  findings: RedFinding[];
+  summary: RedSummary;
+  entryPoints: RedFinding[];
+  tactics: TacticGroup[];
+  mail: { provider: string | null; acceptsMail: boolean | null; hosts: string[] };
+  tech: string[];
+};
 
 const rank = (severity: Severity) => SEVERITIES.indexOf(severity);
 const worstOf = (...values: Severity[]) => values.reduce((a, b) => (rank(b) < rank(a) ? b : a));
+
+// ---------- MITRE ATT&CK mapping ----------
+
+export const ATTACK_TECHNIQUES: Record<string, { name: string; tactic: string }> = {
+  T1566: { name: "Phishing", tactic: "Initial Access" },
+  T1190: { name: "Exploit Public-Facing Application", tactic: "Initial Access" },
+  T1133: { name: "External Remote Services", tactic: "Initial Access" },
+  T1189: { name: "Drive-by Compromise", tactic: "Initial Access" },
+  T1557: { name: "Adversary-in-the-Middle", tactic: "Credential Access" },
+  "T1584.001": { name: "Compromise Infrastructure: Domains", tactic: "Resource Development" },
+  "T1584.002": { name: "Compromise Infrastructure: DNS Server", tactic: "Resource Development" },
+  "T1588.004": { name: "Obtain Capabilities: Digital Certificates", tactic: "Resource Development" },
+  "T1596.003": { name: "Search Open Technical Databases: Digital Certificates", tactic: "Reconnaissance" },
+  "T1592.002": { name: "Gather Victim Host Information: Software", tactic: "Reconnaissance" },
+  T1594: { name: "Search Victim-Owned Websites", tactic: "Reconnaissance" },
+  T1590: { name: "Gather Victim Network Information", tactic: "Reconnaissance" },
+};
+const TACTIC_ORDER = ["Reconnaissance", "Resource Development", "Initial Access", "Credential Access"];
+
+export function attackUrl(id: string): string | null {
+  return /^T\d{4}(?:\.\d{3})?$/.test(id) ? `https://attack.mitre.org/techniques/${id.replace(".", "/")}/` : null;
+}
+
+// ---------- Request budget ----------
+
+// Workers limit subrequests per request; the base recon already uses some. Every red lookup asks the
+// budget first and is skipped (and reported as limited) when it runs out.
+export class LookupBudget {
+  limited = false;
+  constructor(public left: number) {}
+  take(count = 1): boolean {
+    if (this.left >= count) {
+      this.left -= count;
+      return true;
+    }
+    this.limited = true;
+    return false;
+  }
+}
+
+async function fetchBounded(url: string, maxBytes: number, timeoutMs: number, init: RequestInit = {}) {
+  const ctl = new AbortController();
+  const timeout = setTimeout(() => ctl.abort(), timeoutMs);
+  try {
+    const response = await fetch(url, { redirect: "manual", ...init, signal: ctl.signal });
+    if (!response.ok) {
+      await response.body?.cancel();
+      return { status: response.status, text: null as string | null, headers: response.headers };
+    }
+    return { status: response.status, text: await readBoundedText(response.body, maxBytes), headers: response.headers };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 
 // ---------- Shodan InternetDB (passive, no key) ----------
 
 async function lookupInternetDb(address: string): Promise<ExposureHost> {
   const empty = { address, ports: [], vulns: [], hostnames: [], tags: [] };
-  const ctl = new AbortController();
-  const timeout = setTimeout(() => ctl.abort(), 3500);
   try {
-    const response = await fetch("https://internetdb.shodan.io/" + encodeURIComponent(address), {
-      headers: { accept: "application/json" }, redirect: "manual", signal: ctl.signal,
-    });
-    if (response.status === 404) {
-      await response.body?.cancel();
-      return { ...empty, status: "none" };
-    }
-    if (!response.ok) {
-      await response.body?.cancel();
-      return { ...empty, status: "unavailable" };
-    }
-    const body = JSON.parse(await readBoundedText(response.body, 262_144)) as Record<string, unknown>;
+    const response = await fetchBounded("https://internetdb.shodan.io/" + encodeURIComponent(address), 262_144, 3500,
+      { headers: { accept: "application/json" } });
+    if (response.status === 404) return { ...empty, status: "none" };
+    if (response.text === null) return { ...empty, status: "unavailable" };
+    const body = JSON.parse(response.text) as Record<string, unknown>;
     const list = (value: unknown) => (Array.isArray(value) ? value : []);
     return {
       address,
       status: "ok",
       ports: [...new Set(list(body.ports).filter((port): port is number => Number.isInteger(port) && port > 0 && port < 65536))]
-        .sort((a, b) => a - b).slice(0, 100),
+        .sort((a, b) => a - b).slice(0, 60),
       vulns: [...new Set(list(body.vulns).filter((id): id is string => typeof id === "string" && /^CVE-\d{4}-\d{4,7}$/i.test(id))
         .map(id => id.toUpperCase()))].slice(0, 40),
       hostnames: [...new Set(list(body.hostnames).filter((name): name is string => typeof name === "string")
-        .map(name => name.toLowerCase().slice(0, 253)))].slice(0, 10),
+        .map(name => name.toLowerCase().slice(0, 253)))].slice(0, 8),
       tags: list(body.tags).filter((tag): tag is string => typeof tag === "string" && /^[a-z0-9-]{1,32}$/.test(tag)).slice(0, 12),
     };
   } catch {
     return { ...empty, status: "unavailable" };
-  } finally {
-    clearTimeout(timeout);
   }
 }
 
@@ -108,10 +180,10 @@ export function exposureTargets(dns: DnsRecordGroup[]): string[] {
 }
 
 export async function lookupExposure(addresses: string[]): Promise<ExposureHost[]> {
-  return Promise.all(addresses.slice(0, 3).map(lookupInternetDb));
+  return Promise.all(addresses.slice(0, 8).map(lookupInternetDb));
 }
 
-// ---------- Subdomain takeover hints (DNS only) ----------
+// ---------- Subdomains: takeover hints and addresses (DNS only) ----------
 
 const TAKEOVER_SERVICES: [RegExp, string][] = [
   [/\.github\.io$/, "GitHub Pages"],
@@ -139,13 +211,33 @@ function takeoverService(target: string): string | null {
   return TAKEOVER_SERVICES.find(([pattern]) => pattern.test(target))?.[1] ?? null;
 }
 
-export async function lookupTakeoverHints(domain: string, names: string[]): Promise<{ checked: number; hints: TakeoverHint[] }> {
-  const candidates = names.filter(name => !name.startsWith("*.") && name !== domain && name !== "www." + domain).slice(0, 12);
+const HIGH_VALUE_HOST = /(^|[.-])(admin|vpn|jenkins|gitlab|git|sso|rdp|remote|owa|webmail|phpmyadmin|grafana|kibana|jira|confluence|bastion|citrix|ssh|ftp|sftp|db|sql|intranet|internal|portal)(\d*)([.-]|$)/;
+const PRE_PROD_HOST = /(^|[.-])(dev|stage|staging|test|uat|qa|beta|old|backup|demo|sandbox|preprod|preview)(\d*)([.-]|$)/;
+
+// Interesting names first, so a small budget still covers the likely entry points.
+export function pickSubdomains(domain: string, names: string[], cap: number): string[] {
+  const label = (name: string) => name.slice(0, -(domain.length + 1));
+  const candidates = names.filter(name => !name.startsWith("*.") && name !== domain && name !== "www." + domain && name.endsWith("." + domain));
+  const score = (name: string) => HIGH_VALUE_HOST.test(label(name)) ? 0 : PRE_PROD_HOST.test(label(name)) ? 1 : 2;
+  return [...candidates].sort((a, b) => score(a) - score(b) || a.localeCompare(b)).slice(0, Math.max(0, cap));
+}
+
+export async function lookupSubdomains(domain: string, names: string[], cap: number): Promise<{
+  checked: number; skipped: number; hints: TakeoverHint[]; addresses: Map<string, string[]>;
+}> {
+  const all = pickSubdomains(domain, names, 1000);
+  const candidates = all.slice(0, cap);
   const hints: TakeoverHint[] = [];
-  for (let index = 0; index < candidates.length; index += 6) {
-    await Promise.all(candidates.slice(index, index + 6).map(async name => {
+  const addresses = new Map<string, string[]>();
+  for (let index = 0; index < candidates.length; index += 8) {
+    await Promise.all(candidates.slice(index, index + 8).map(async name => {
       try {
         const response = await readReconDns(name, "A", { timeoutMs: 3000 });
+        for (const answer of response.answer) {
+          if (answer?.type !== 1 || typeof answer.data !== "string") continue;
+          const address = parseReconAddress(answer.data);
+          if (address?.isPublic) addresses.set(address.value, [...(addresses.get(address.value) ?? []), name]);
+        }
         const targets = response.answer.flatMap(answer =>
           answer?.type === 5 && typeof answer.data === "string" ? [answer.data.toLowerCase().replace(/\.$/, "").slice(0, 253)] : []);
         const target = targets.at(-1);
@@ -159,17 +251,154 @@ export async function lookupTakeoverHints(domain: string, names: string[]): Prom
     }));
   }
   hints.sort((a, b) => a.name.localeCompare(b.name));
-  return { checked: candidates.length, hints };
+  return { checked: candidates.length, skipped: all.length - candidates.length, hints, addresses };
 }
 
-// ---------- Web headers (opt-in, one HTTPS request to the target) ----------
+export async function lookupTakeoverHints(domain: string, names: string[]) {
+  const { checked, hints } = await lookupSubdomains(domain, names, 12);
+  return { checked, hints };
+}
+
+// ---------- CVE intelligence: FIRST EPSS, Shodan CVEDB, CISA KEV (with mirror) ----------
+
+const KEV_SOURCES = [
+  "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
+  "https://raw.githubusercontent.com/cisagov/kev-data/develop/known_exploited_vulnerabilities.json",
+];
+
+async function readEpss(ids: string[]): Promise<Map<string, number> | null> {
+  try {
+    const response = await fetchBounded("https://api.first.org/data/v1/epss?cve=" + ids.join(","), 262_144, 3500,
+      { headers: { accept: "application/json" } });
+    if (!response.text) return null;
+    const body = JSON.parse(response.text) as { data?: { cve?: unknown; epss?: unknown }[] };
+    const scores = new Map<string, number>();
+    for (const row of Array.isArray(body.data) ? body.data : []) {
+      const score = Number(row.epss);
+      if (typeof row.cve === "string" && Number.isFinite(score)) scores.set(row.cve.toUpperCase(), Math.min(1, Math.max(0, score)));
+    }
+    return scores;
+  } catch {
+    return null;
+  }
+}
+
+async function readCvedb(id: string): Promise<Partial<CveIntel> | null> {
+  try {
+    const response = await fetchBounded("https://cvedb.shodan.io/cve/" + encodeURIComponent(id), 131_072, 3500,
+      { headers: { accept: "application/json" } });
+    if (!response.text) return null;
+    const body = JSON.parse(response.text) as Record<string, unknown>;
+    const number = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : null);
+    return {
+      cvss: number(body.cvss_v3) ?? number(body.cvss),
+      epss: number(body.epss),
+      kev: typeof body.kev === "boolean" ? body.kev : null,
+      summary: typeof body.summary === "string" ? body.summary.slice(0, 220) : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function readKev(ids: string[]): Promise<Set<string> | null> {
+  for (const source of KEV_SOURCES) {
+    try {
+      const response = await fetchBounded(source, 4_000_000, 4500, { headers: { accept: "application/json" } });
+      if (!response.text || !response.text.includes("vulnerabilities")) continue;
+      const text = response.text;
+      return new Set(ids.filter(id => new RegExp(`"cveID"\\s*:\\s*"${id}"`).test(text)));
+    } catch {
+      // Try the mirror.
+    }
+  }
+  return null;
+}
+
+export function rankCves(intel: CveIntel[]): CveIntel[] {
+  return [...intel].sort((a, b) =>
+    Number(b.kev === true) - Number(a.kev === true) || (b.epss ?? -1) - (a.epss ?? -1) || (b.cvss ?? -1) - (a.cvss ?? -1) || a.id.localeCompare(b.id));
+}
+
+export async function lookupCveIntel(ids: string[], budget: LookupBudget): Promise<CveIntel[] | null> {
+  const unique = [...new Set(ids)].slice(0, 40);
+  if (!unique.length) return [];
+  const intel = new Map<string, CveIntel>(unique.map(id => [id, { id, cvss: null, epss: null, kev: null, summary: null }]));
+  const epss = budget.take() ? await readEpss(unique) : null;
+  for (const [id, score] of epss ?? []) if (intel.has(id)) intel.get(id)!.epss = score;
+  const top = rankCves([...intel.values()]).slice(0, Math.min(5, Math.max(0, budget.left - 1)));
+  if (top.length < Math.min(5, unique.length)) budget.limited = true;
+  budget.take(top.length);
+  const details = await Promise.all(top.map(item => readCvedb(item.id)));
+  details.forEach((detail, index) => {
+    if (!detail) return;
+    const item = intel.get(top[index].id)!;
+    item.cvss = detail.cvss ?? null;
+    item.epss = item.epss ?? detail.epss ?? null;
+    item.kev = detail.kev ?? null;
+    item.summary = detail.summary ?? null;
+  });
+  if ([...intel.values()].some(item => item.kev === null) && budget.take()) {
+    const kev = await readKev(unique);
+    if (kev) for (const item of intel.values()) if (item.kev === null) item.kev = kev.has(item.id);
+  }
+  if (!epss && details.every(detail => !detail)) return null;
+  return rankCves([...intel.values()]);
+}
+
+// ---------- Opt-in requests to the target ----------
+
+const TECH_HEADERS: [string, RegExp, string][] = [
+  ["cf-ray", /./, "Cloudflare"],
+  ["x-amz-cf-id", /./, "Amazon CloudFront"],
+  ["x-vercel-id", /./, "Vercel"],
+  ["x-nf-request-id", /./, "Netlify"],
+  ["x-github-request-id", /./, "GitHub"],
+  ["x-served-by", /cache-/i, "Fastly"],
+  ["x-akamai-transformed", /./, "Akamai"],
+  ["x-azure-ref", /./, "Azure Front Door"],
+  ["x-shopify-stage", /./, "Shopify"],
+  ["x-wix-request-id", /./, "Wix"],
+  ["x-drupal-cache", /./, "Drupal"],
+  ["x-generator", /drupal/i, "Drupal"],
+  ["x-generator", /wordpress/i, "WordPress"],
+  ["x-aspnet-version", /./, "ASP.NET"],
+  ["x-powered-by", /php/i, "PHP"],
+  ["x-powered-by", /asp\.net/i, "ASP.NET"],
+  ["x-powered-by", /express/i, "Express (Node.js)"],
+  ["x-powered-by", /next\.js/i, "Next.js"],
+  ["server", /nginx/i, "nginx"],
+  ["server", /apache/i, "Apache httpd"],
+  ["server", /microsoft-iis/i, "Microsoft IIS"],
+  ["server", /cloudflare/i, "Cloudflare"],
+  ["server", /gws|google/i, "Google Frontend"],
+  ["server", /litespeed/i, "LiteSpeed"],
+  ["server", /openresty/i, "OpenResty"],
+  ["server", /caddy/i, "Caddy"],
+  ["server", /awselb|amazons3/i, "Amazon Web Services"],
+];
+const COOKIE_TECH: [RegExp, string][] = [
+  [/(^|[\s,;])PHPSESSID=/i, "PHP"], [/(^|[\s,;])JSESSIONID=/i, "Java servlet"], [/ASP\.NET_SessionId=/i, "ASP.NET"],
+  [/laravel_session=/i, "Laravel"], [/wordpress_|wp-settings-/i, "WordPress"], [/_shopify_/i, "Shopify"], [/csrftoken=/i, "Django"],
+];
+
+export function fingerprintHeaders(headers: Headers): string[] {
+  const found = new Set<string>();
+  for (const [name, pattern, tech] of TECH_HEADERS) {
+    const value = headers.get(name);
+    if (value && pattern.test(value)) found.add(tech);
+  }
+  const cookies = headers.get("set-cookie") ?? "";
+  for (const [pattern, tech] of COOKIE_TECH) if (pattern.test(cookies)) found.add(tech);
+  return [...found].slice(0, 12);
+}
 
 export async function inspectWebHeaders(domain: string): Promise<HeaderCheck> {
   const ctl = new AbortController();
   const timeout = setTimeout(() => ctl.abort(), 4500);
   try {
     const response = await fetch("https://" + domain + "/", {
-      redirect: "manual", signal: ctl.signal, headers: { "user-agent": "Globe-RedTeamRecon/1 (authorized assessment)" },
+      redirect: "manual", signal: ctl.signal, headers: { "user-agent": "Globe-RedTeamRecon/2 (authorized assessment)" },
     });
     await response.body?.cancel();
     const get = (name: string) => (response.headers.get(name) ?? "").slice(0, 300);
@@ -192,14 +421,105 @@ export async function inspectWebHeaders(domain: string): Promise<HeaderCheck> {
     if (!/nosniff/i.test(get("x-content-type-options"))) missing.push("X-Content-Type-Options");
     if (!get("referrer-policy")) missing.push("Referrer-Policy");
     if (!get("permissions-policy")) missing.push("Permissions-Policy");
-    const disclosure = [["server", get("server")], ["x-powered-by", get("x-powered-by")]]
+    const disclosure = [["server", get("server")], ["x-powered-by", get("x-powered-by")], ["x-aspnet-version", get("x-aspnet-version")]]
       .filter(([, value]) => /\d/.test(value)).map(([name, value]) => `${name}: ${value.slice(0, 80)}`);
-    return { status: "ok", httpStatus: response.status, missing, weak, disclosure, downgrade };
+    return { status: "ok", httpStatus: response.status, missing, weak, disclosure, downgrade, tech: fingerprintHeaders(response.headers) };
   } catch {
     return { status: "unreachable" };
   } finally {
     clearTimeout(timeout);
   }
+}
+
+const SENSITIVE_PATH = /(admin|backup|\.git|\.env|\.svn|wp-admin|phpmyadmin|config|private|internal|staging|secret|dump|\.sql|\.bak|debug|console|actuator|server-status|cgi-bin|login|dashboard|old|test|tmp)/i;
+
+export function parseRobots(text: string): string[] {
+  const paths = text.split(/\r?\n/).flatMap(line => {
+    const match = /^\s*disallow\s*:\s*(\S+)/i.exec(line);
+    return match && match[1] !== "/" ? [match[1].slice(0, 120)] : [];
+  });
+  return [...new Set(paths.filter(path => SENSITIVE_PATH.test(path)))].slice(0, 15);
+}
+
+export function parseSecurityTxt(text: string, now = Date.now()): Pick<WellKnownCheck, "securityTxt" | "securityExpires" | "securityContact"> {
+  const contact = /^\s*contact\s*:/im.test(text);
+  const expires = /^\s*expires\s*:\s*(\S+)/im.exec(text)?.[1] ?? null;
+  const time = expires ? Date.parse(expires) : NaN;
+  return {
+    securityTxt: Number.isFinite(time) && time < now ? "expired" : "present",
+    securityExpires: expires && Number.isFinite(time) ? new Date(time).toISOString().slice(0, 10) : null,
+    securityContact: contact,
+  };
+}
+
+// Reads only the two public, well-known files. It never requests the paths robots.txt lists.
+export async function inspectWellKnown(domain: string): Promise<WellKnownCheck> {
+  const init = { headers: { "user-agent": "Globe-RedTeamRecon/2 (authorized assessment)", accept: "text/plain" } };
+  const [security, robots] = await Promise.all([
+    fetchBounded(`https://${domain}/.well-known/security.txt`, 32_768, 4000, init).catch(() => null),
+    fetchBounded(`https://${domain}/robots.txt`, 65_536, 4000, init).catch(() => null),
+  ]);
+  const plain = (response: typeof security) => response?.text && !/^\s*</.test(response.text) &&
+    !/text\/html/i.test(response.headers.get("content-type") ?? "") ? response.text : null;
+  const securityText = plain(security);
+  const robotsText = plain(robots);
+  const securityResult = securityText && /^\s*contact\s*:/im.test(securityText) ? parseSecurityTxt(securityText)
+    : { securityTxt: security === null ? "unavailable" as const : "missing" as const, securityExpires: null, securityContact: false };
+  return {
+    ...securityResult,
+    robots: robotsText !== null ? "present" : robots === null ? "unavailable" : "missing",
+    sensitivePaths: robotsText ? parseRobots(robotsText) : [],
+  };
+}
+
+// ---------- Orchestration ----------
+
+export type RedLookupOptions = { headers: boolean; wellKnown: boolean; budget: number; ipOnly?: string };
+
+export async function runRedLookups(domain: string, results: ReconResults | undefined, options: RedLookupOptions): Promise<RedExtras> {
+  const budget = new LookupBudget(options.budget);
+  const extras: RedExtras = { version: 2, collectedAt: new Date().toISOString() };
+  const apex = options.ipOnly ? [options.ipOnly] : results ? exposureTargets(results.dns) : [];
+  const apexAllowed = apex.filter(() => budget.take());
+  const headersPromise = options.headers && budget.take() ? inspectWebHeaders(domain) : undefined;
+  const wellKnownPromise = options.wellKnown && budget.take(2) ? inspectWellKnown(domain) : undefined;
+  const available = results?.certificates ? pickSubdomains(domain, results.certificates.names, 1000).length : 0;
+  const subCap = Math.min(20, available, Math.max(0, budget.left - 5));
+  budget.take(subCap);
+  const [apexHosts, subdomains, headers, wellKnown] = await Promise.all([
+    lookupExposure(apexAllowed),
+    results?.certificates ? lookupSubdomains(domain, results.certificates.names, subCap) : Promise.resolve(null),
+    headersPromise ?? Promise.resolve(undefined),
+    wellKnownPromise ?? Promise.resolve(undefined),
+  ]);
+  if (subdomains && subdomains.skipped > 0) budget.limited = true;
+  const extraAddresses = [...(subdomains?.addresses.keys() ?? [])].filter(address => !apexAllowed.includes(address));
+  const extraAllowed = extraAddresses.slice(0, Math.min(5, Math.max(0, budget.left - 2)));
+  if (extraAllowed.length < extraAddresses.length) budget.limited = true;
+  budget.take(extraAllowed.length);
+  const extraHosts = await lookupExposure(extraAllowed);
+  const exposure = [...apexHosts, ...extraHosts].map(host => ({
+    ...host, ...(subdomains?.addresses.get(host.address) ? { names: subdomains.addresses.get(host.address)!.slice(0, 6) } : {}),
+  }));
+  extras.exposure = exposure;
+  if (subdomains) extras.takeover = { checked: subdomains.checked, hints: subdomains.hints, skipped: subdomains.skipped };
+  else if (!options.ipOnly) extras.takeover = null;
+  if (headers) extras.headers = headers;
+  if (wellKnown) extras.wellKnown = wellKnown;
+  const cveIds = exposure.flatMap(host => host.vulns);
+  if (cveIds.length) extras.cves = await lookupCveIntel(cveIds, budget);
+  extras.limited = budget.limited;
+  return extras;
+}
+
+// Keeps saved snapshots small and well-formed.
+export function snapshotExtras(extras: RedExtras): RedExtras {
+  return {
+    ...extras,
+    exposure: extras.exposure?.slice(0, 8).map(host => ({ ...host, ports: host.ports.slice(0, 40), vulns: host.vulns.slice(0, 40) })) ?? extras.exposure,
+    takeover: extras.takeover ? { ...extras.takeover, hints: extras.takeover.hints.slice(0, 25) } : extras.takeover,
+    cves: extras.cves?.slice(0, 40) ?? extras.cves,
+  };
 }
 
 // ---------- Findings ----------
@@ -230,6 +550,38 @@ function dmarcPolicy(values: string[]): { state: DmarcState; pct: number; subdom
   const state: DmarcState = policy === "reject" ? "reject" : policy === "quarantine" ? "quarantine" : "monitor";
   const pct = Number(tags.get("pct") ?? 100);
   return { state, pct: Number.isFinite(pct) ? Math.min(100, Math.max(0, pct)) : 100, subdomain: tags.get("sp") ?? null };
+}
+
+const MAIL_PROVIDERS: [RegExp, string][] = [
+  [/(^|\.)(google|googlemail)\.com$|\.smtp\.goog$/, "Google Workspace"],
+  [/\.mail\.protection\.outlook\.com$|\.outlook\.com$/, "Microsoft 365"],
+  [/\.protonmail\.ch$|\.proton\.me$/, "Proton Mail"],
+  [/\.zoho\.(com|eu|in)$/, "Zoho Mail"],
+  [/\.messagingengine\.com$/, "Fastmail"],
+  [/\.mimecast\.com$/, "Mimecast"],
+  [/\.pphosted\.com$|\.ppe-hosted\.com$/, "Proofpoint"],
+  [/\.barracudanetworks\.com$/, "Barracuda"],
+  [/\.mx\.cloudflare\.net$/, "Cloudflare Email Routing"],
+  [/\.icloud\.com$|\.me\.com$/, "iCloud Mail"],
+  [/\.yahoodns\.net$/, "Yahoo Mail"],
+  [/inbound-smtp\.[a-z0-9-]+\.amazonaws\.com$/, "Amazon SES"],
+  [/\.privateemail\.com$/, "Namecheap Private Email"],
+  [/\.secureserver\.net$/, "GoDaddy"],
+  [/\.emailsrvr\.com$/, "Rackspace"],
+];
+
+export function mailProfile(dns: DnsRecordGroup[] | undefined): RedAssessment["mail"] {
+  const values = dns?.find(group => group.label === "MX")?.values;
+  if (!values) return { provider: null, acceptsMail: null, hosts: [] };
+  const hosts = values.flatMap(value => {
+    const host = value.trim().split(/\s+/).at(-1)?.toLowerCase().replace(/\.$/, "") ?? "";
+    return [host];
+  });
+  if (!hosts.length) return { provider: null, acceptsMail: false, hosts: [] };
+  if (hosts.every(host => host === "")) return { provider: "Null MX (accepts no mail)", acceptsMail: false, hosts: [] };
+  const real = hosts.filter(Boolean).slice(0, 6);
+  const provider = MAIL_PROVIDERS.find(([pattern]) => real.some(host => pattern.test(host)))?.[1] ?? "Self-hosted or other provider";
+  return { provider, acceptsMail: true, hosts: real };
 }
 
 function emailFinding(dns: DnsRecordGroup[]): RedFinding[] {
@@ -271,9 +623,6 @@ function emailFinding(dns: DnsRecordGroup[]): RedFinding[] {
   }];
 }
 
-const HIGH_VALUE_HOST = /(^|[.-])(admin|vpn|jenkins|gitlab|git|sso|rdp|remote|owa|webmail|phpmyadmin|grafana|kibana|jira|confluence|bastion|citrix|ssh|ftp|sftp|db|sql|intranet|internal|portal)(\d*)([.-]|$)/;
-const PRE_PROD_HOST = /(^|[.-])(dev|stage|staging|test|uat|qa|beta|old|backup|demo|sandbox|preprod|preview)(\d*)([.-]|$)/;
-
 function certificateFindings(results: ReconResults, observedAt: string, domain: string): RedFinding[] {
   const certificates = results.certificates;
   if (!certificates) return [];
@@ -307,13 +656,13 @@ function certificateFindings(results: ReconResults, observedAt: string, domain: 
   if (Number.isFinite(days) && days < 0) {
     findings.push({
       id: "cert-expired", severity: "medium", category: "TLS / PKI", title: "Newest logged certificate is expired",
-      evidence: `Latest logged certificate expired on ${newest.expires}. Clients may see TLS errors or users may be trained to click through warnings.`,
-      action: "Renew and deploy a valid certificate, then automate renewal.", technique: "T1588.004",
+      evidence: `Latest logged certificate expired on ${newest.expires}. Clients may see TLS errors, and users trained to click through warnings are easy to intercept.`,
+      action: "Renew and deploy a valid certificate, then automate renewal.", technique: "T1557",
     });
   } else if (Number.isFinite(days) && days <= 30) {
     findings.push({
       id: "cert-expiring", severity: "low", category: "TLS / PKI", title: "Certificate expires within 30 days",
-      evidence: `Latest logged certificate expires on ${newest.expires}.`, action: "Confirm automatic renewal is working.", technique: "T1588.004",
+      evidence: `Latest logged certificate expires on ${newest.expires}.`, action: "Confirm automatic renewal is working.", technique: "T1557",
     });
   }
   return findings;
@@ -323,14 +672,30 @@ const RISKY_PORTS: Record<number, [string, Severity]> = {
   21: ["FTP", "medium"], 23: ["Telnet", "high"], 135: ["MS RPC", "high"], 139: ["NetBIOS", "high"], 445: ["SMB", "high"],
   1433: ["MS SQL", "high"], 2375: ["Docker API", "high"], 3306: ["MySQL", "high"], 3389: ["RDP", "high"], 5432: ["PostgreSQL", "high"],
   5900: ["VNC", "high"], 5984: ["CouchDB", "high"], 6379: ["Redis", "high"], 9200: ["Elasticsearch", "high"], 11211: ["Memcached", "high"],
-  27017: ["MongoDB", "high"], 22: ["SSH", "low"], 25: ["SMTP", "info"], 5985: ["WinRM", "high"],
+  27017: ["MongoDB", "high"], 22: ["SSH", "low"], 25: ["SMTP", "info"], 5985: ["WinRM", "high"], 10250: ["Kubelet API", "high"],
 };
 
-function exposureFindings(hosts: ExposureHost[]): RedFinding[] {
+export function cveSeverity(item: CveIntel | undefined): Severity {
+  if (!item) return "medium";
+  if (item.kev) return "critical";
+  if ((item.epss ?? 0) >= 0.5 || ((item.cvss ?? 0) >= 9 && (item.epss ?? 0) >= 0.05)) return "critical";
+  if ((item.epss ?? 0) >= 0.05 || (item.cvss ?? 0) >= 7) return "high";
+  return "medium";
+}
+
+function describeCve(item: CveIntel): string {
+  return [item.id, item.kev ? "CISA KEV" : "", item.epss !== null ? `EPSS ${(item.epss * 100).toFixed(1)}%` : "",
+    item.cvss !== null ? `CVSS ${item.cvss.toFixed(1)}` : ""].filter(Boolean).join(" · ");
+}
+
+function exposureFindings(hosts: ExposureHost[], cves: CveIntel[] | null | undefined): RedFinding[] {
   const findings: RedFinding[] = [];
+  const intel = new Map((cves ?? []).map(item => [item.id, item]));
+  const cveGroups = new Map<string, { finding: RedFinding; addresses: string[]; tail: string }>();
   for (const host of hosts) {
     if (host.status !== "ok") continue;
     const cdn = host.tags.includes("cdn");
+    const where = host.names?.length ? ` (${host.names.slice(0, 3).join(", ")})` : "";
     const labelled = host.ports.map(port => (RISKY_PORTS[port] ? `${port} ${RISKY_PORTS[port][0]}` : String(port)));
     const risky = host.ports.filter(port => RISKY_PORTS[port] && RISKY_PORTS[port][1] !== "info");
     if (host.ports.length) {
@@ -339,29 +704,40 @@ function exposureFindings(hosts: ExposureHost[]): RedFinding[] {
         id: "ports-" + host.address,
         severity,
         category: "Exposed service",
-        title: `${host.address}: ${host.ports.length} open port${host.ports.length === 1 ? "" : "s"} seen by Shodan`,
+        title: `${host.address}${where}: ${host.ports.length} open port${host.ports.length === 1 ? "" : "s"} seen by Shodan`,
         evidence: `Ports ${labelled.join(", ")}.${cdn ? " This address is a CDN edge, so ports describe the CDN rather than the origin server." : ""}`,
         action: risky.length && !cdn ? "Close or firewall administrative and database ports; require VPN or an IP allowlist."
           : "Confirm each listed service is intended to be public.",
         technique: risky.some(port => [3389, 5900, 5985, 22, 23].includes(port)) ? "T1133" : "T1190",
       });
     }
-    if (host.vulns.length) {
+    const signature = host.vulns.join(",");
+    const sameCves = host.vulns.length ? cveGroups.get(signature) : undefined;
+    if (sameCves) {
+      // Another address of the same server (often its IPv6) reports the same CVEs: one finding, not two.
+      sameCves.addresses.push(host.address);
+      sameCves.finding.title = sameCves.addresses.join(" + ") + sameCves.tail;
+    } else if (host.vulns.length) {
+      const ranked = rankCves(host.vulns.map(id => intel.get(id) ?? { id, cvss: null, epss: null, kev: null, summary: null }));
+      const severity = worstOf(...ranked.map(item => cveSeverity(intel.get(item.id))), host.vulns.length >= 10 ? "high" : "medium");
+      const kev = ranked.filter(item => item.kev).length;
       findings.push({
         id: "cves-" + host.address,
-        severity: host.vulns.length >= 10 ? "critical" : "high",
+        severity,
         category: "Known CVEs",
-        title: `${host.address}: ${host.vulns.length} CVE${host.vulns.length === 1 ? "" : "s"} reported`,
-        evidence: `${host.vulns.slice(0, 10).join(", ")}${host.vulns.length > 10 ? ", …" : ""}. Shodan infers these from service banners, so confirm each against the real software version.`,
-        action: "Patch or upgrade the exposed software, then verify which CVEs actually apply.",
+        title: `${host.address}${where}: ${host.vulns.length} CVE${host.vulns.length === 1 ? "" : "s"} reported${kev ? `, ${kev} known exploited` : ""}`,
+        evidence: `Top: ${ranked.slice(0, 5).map(describeCve).join("; ")}${ranked.length > 5 ? "; …" : ""}. Shodan infers CVEs from service banners, so confirm each against the real software version.`,
+        action: kev ? "Patch the known-exploited CVEs first (CISA KEV), then the highest EPSS scores." : "Patch or upgrade the exposed software, starting with the highest EPSS scores.",
         technique: "T1190",
       });
+      const finding = findings[findings.length - 1];
+      cveGroups.set(signature, { finding, addresses: [host.address], tail: finding.title.slice(host.address.length) });
     }
     const badTags = host.tags.filter(tag => ["compromised", "malware"].includes(tag));
     if (badTags.length) {
       findings.push({
         id: "tags-bad-" + host.address, severity: "high", category: "Reputation", title: `${host.address} is tagged ${badTags.join(", ")}`,
-        evidence: "Shodan InternetDB labels this address with threat-related tags.", action: "Investigate the host for compromise.",
+        evidence: "Shodan InternetDB labels this address with threat-related tags.", action: "Investigate the host for compromise.", technique: "T1590",
       });
     }
     const weakTags = host.tags.filter(tag => ["eol-os", "eol-product", "self-signed"].includes(tag));
@@ -408,7 +784,7 @@ function headerFindings(check: HeaderCheck): RedFinding[] {
     return [{
       id: "headers-unreachable", severity: "medium", category: "TLS / PKI", title: "HTTPS site could not be fetched",
       evidence: "One HTTPS request from Globe failed or timed out. The cause may be no HTTPS service, an invalid or expired certificate, or a blocked request.",
-      action: "Verify the HTTPS endpoint, certificate chain, and expiry from another network.",
+      action: "Verify the HTTPS endpoint, certificate chain, and expiry from another network.", technique: "T1557",
     }];
   }
   const findings: RedFinding[] = [];
@@ -433,10 +809,57 @@ function headerFindings(check: HeaderCheck): RedFinding[] {
   if (check.disclosure.length) {
     findings.push({
       id: "headers-disclosure", severity: "low", category: "Web hardening", title: "Server software version disclosed",
-      evidence: check.disclosure.join("; "), action: "Remove version details from Server and X-Powered-By headers.", technique: "T1592.002",
+      evidence: check.disclosure.join("; "), action: "Remove version details from Server, X-Powered-By and X-AspNet-Version headers.", technique: "T1592.002",
     });
   }
   return findings;
+}
+
+function wellKnownFindings(check: WellKnownCheck): RedFinding[] {
+  const findings: RedFinding[] = [];
+  if (check.securityTxt === "missing") {
+    findings.push({
+      id: "securitytxt-missing", severity: "info", category: "Disclosure", title: "No security.txt",
+      evidence: "/.well-known/security.txt was not found, so researchers have no published way to report a vulnerability.",
+      action: "Publish security.txt with Contact and Expires fields (RFC 9116).", technique: "T1594",
+    });
+  } else if (check.securityTxt === "expired") {
+    findings.push({
+      id: "securitytxt-expired", severity: "low", category: "Disclosure", title: "security.txt has expired",
+      evidence: `The Expires field (${check.securityExpires ?? "unknown"}) is in the past, so reporters may treat the contact as stale.`,
+      action: "Update the Expires date and confirm the contact still works.", technique: "T1594",
+    });
+  }
+  if (check.sensitivePaths.length) {
+    findings.push({
+      id: "robots-sensitive", severity: "low", category: "Content discovery", title: "robots.txt advertises sensitive-looking paths",
+      evidence: `Disallow entries include ${check.sensitivePaths.slice(0, 10).join(", ")}${check.sensitivePaths.length > 10 ? ", …" : ""}. robots.txt is public, so these paths are a map for attackers. Globe did not request them.`,
+      action: "Protect these paths with authentication instead of hiding them in robots.txt.", technique: "T1594",
+    });
+  }
+  return findings;
+}
+
+export function riskScore(findings: RedFinding[]): { score: number; grade: RedSummary["grade"] } {
+  const weights: Record<Severity, number> = { critical: 30, high: 15, medium: 6, low: 2, info: 0 };
+  const score = Math.max(0, 100 - findings.reduce((total, item) => total + weights[item.severity], 0));
+  const grade = score >= 90 ? "A" : score >= 80 ? "B" : score >= 65 ? "C" : score >= 50 ? "D" : "F";
+  return { score, grade };
+}
+
+function groupTactics(findings: RedFinding[]): TacticGroup[] {
+  const groups = new Map<string, Map<string, RedFinding[]>>();
+  for (const finding of findings) {
+    const technique = finding.technique && ATTACK_TECHNIQUES[finding.technique];
+    if (!technique || finding.severity === "info") continue;
+    const tactic = groups.get(technique.tactic) ?? new Map<string, RedFinding[]>();
+    tactic.set(finding.technique!, [...(tactic.get(finding.technique!) ?? []), finding]);
+    groups.set(technique.tactic, tactic);
+  }
+  return TACTIC_ORDER.filter(tactic => groups.has(tactic)).map(tactic => ({
+    tactic,
+    techniques: [...groups.get(tactic)!.entries()].map(([id, items]) => ({ id, name: ATTACK_TECHNIQUES[id].name, findings: items })),
+  }));
 }
 
 export function assessRed(
@@ -463,24 +886,101 @@ export function assessRed(
     findings.push(...certificateFindings(results, observedAt, subject));
   }
   if (extras.takeover) findings.push(...takeoverFindings(extras.takeover));
-  if (extras.exposure) findings.push(...exposureFindings(extras.exposure));
+  if (extras.exposure) findings.push(...exposureFindings(extras.exposure, extras.cves));
   if (extras.headers) findings.push(...headerFindings(extras.headers));
+  if (extras.wellKnown) findings.push(...wellKnownFindings(extras.wellKnown));
   findings.sort((a, b) => rank(a.severity) - rank(b.severity));
   const counts = Object.fromEntries(SEVERITIES.map(level => [level, findings.filter(item => item.severity === level).length])) as Record<Severity, number>;
   const okHosts = extras.exposure?.filter(host => host.status === "ok") ?? [];
-  const entryPoints = findings.filter(item => item.severity !== "info").slice(0, 8);
+  const { score, grade } = riskScore(findings);
   return {
     findings,
-    entryPoints,
+    entryPoints: findings.filter(item => item.severity !== "info").slice(0, 8),
+    tactics: groupTactics(findings),
+    mail: mailProfile(results?.dns),
+    tech: extras.headers?.status === "ok" ? extras.headers.tech ?? [] : [],
     summary: {
       worst: findings.find(item => item.severity !== "info")?.severity ?? "none",
       counts,
+      score,
+      grade,
       subdomains: results?.certificates ? results.certificates.nameCount : null,
       addressesChecked: extras.exposure ? extras.exposure.length : null,
       openPorts: extras.exposure ? okHosts.reduce((total, host) => total + host.ports.length, 0) : null,
-      cves: extras.exposure ? okHosts.reduce((total, host) => total + host.vulns.length, 0) : null,
+      cves: extras.exposure ? new Set(okHosts.flatMap(host => host.vulns)).size : null,
+      kev: extras.cves ? extras.cves.filter(item => item.kev).length : null,
       takeoverCandidates: extras.takeover ? extras.takeover.hints.filter(item => item.state === "dangling").length : null,
     },
+  };
+}
+
+// ---------- Change tracking ----------
+
+export type RedChanges = {
+  since: string;
+  scoreBefore: number;
+  scoreAfter: number;
+  newFindings: RedFinding[];
+  resolved: RedFinding[];
+  worse: { finding: RedFinding; before: Severity }[];
+  better: { finding: RedFinding; before: Severity }[];
+  newPorts: string[];
+  closedPorts: string[];
+  newCves: string[];
+  newSubdomains: string[];
+  removedSubdomains: string[];
+  comparableExposure: boolean;
+  optionalDiffer: boolean;
+};
+
+const portSet = (extras: RedExtras) => new Set((extras.exposure ?? []).filter(host => host.status === "ok")
+  .flatMap(host => host.ports.map(port => `${host.address}:${port}`)));
+const cveSet = (extras: RedExtras) => new Set((extras.exposure ?? []).flatMap(host => host.vulns));
+
+export function compareRed(
+  current: { assessment: RedAssessment; extras: RedExtras; results?: ReconResults },
+  previous: { assessment: RedAssessment; extras: RedExtras; results?: ReconResults; at: string },
+): RedChanges {
+  const before = new Map(previous.assessment.findings.map(item => [item.id, item]));
+  const after = new Map(current.assessment.findings.map(item => [item.id, item]));
+  const comparableExposure = Boolean(previous.extras.exposure && current.extras.exposure);
+  const portsBefore = portSet(previous.extras);
+  const portsAfter = portSet(current.extras);
+  const cvesBefore = cveSet(previous.extras);
+  const namesBefore = new Set(previous.results?.certificates?.names ?? []);
+  const namesAfter = new Set(current.results?.certificates?.names ?? []);
+  const namesComparable = Boolean(previous.results?.certificates && current.results?.certificates);
+  // Findings that depend on lookups not run in one of the two results are not reported as new or resolved.
+  const comparable = (finding: RedFinding, other: RedExtras) => {
+    if (/^(ports|cves|tags-bad|tags-weak)-/.test(finding.id)) return Boolean(other.exposure);
+    if (/^takeover-/.test(finding.id)) return Boolean(other.takeover);
+    if (/^headers-/.test(finding.id)) return Boolean(other.headers);
+    if (/^(securitytxt|robots)-/.test(finding.id)) return Boolean(other.wellKnown);
+    return true;
+  };
+  const worse: RedChanges["worse"] = [];
+  const better: RedChanges["better"] = [];
+  for (const [id, finding] of after) {
+    const old = before.get(id);
+    if (old && rank(finding.severity) < rank(old.severity)) worse.push({ finding, before: old.severity });
+    if (old && rank(finding.severity) > rank(old.severity)) better.push({ finding, before: old.severity });
+  }
+  return {
+    since: previous.at,
+    scoreBefore: previous.assessment.summary.score,
+    scoreAfter: current.assessment.summary.score,
+    newFindings: [...after.values()].filter(item => !before.has(item.id) && item.severity !== "info" && comparable(item, previous.extras)),
+    resolved: [...before.values()].filter(item => !after.has(item.id) && item.severity !== "info" && comparable(item, current.extras)),
+    worse,
+    better,
+    newPorts: comparableExposure ? [...portsAfter].filter(port => !portsBefore.has(port)).slice(0, 30) : [],
+    closedPorts: comparableExposure ? [...portsBefore].filter(port => !portsAfter.has(port)).slice(0, 30) : [],
+    newCves: comparableExposure ? [...cveSet(current.extras)].filter(id => !cvesBefore.has(id)).slice(0, 30) : [],
+    newSubdomains: namesComparable ? [...namesAfter].filter(name => !namesBefore.has(name)).slice(0, 30) : [],
+    removedSubdomains: namesComparable ? [...namesBefore].filter(name => !namesAfter.has(name)).slice(0, 30) : [],
+    comparableExposure,
+    optionalDiffer: Boolean(previous.extras.headers) !== Boolean(current.extras.headers) ||
+      Boolean(previous.extras.wellKnown) !== Boolean(current.extras.wellKnown),
   };
 }
 
@@ -488,7 +988,9 @@ export function assessRed(
 
 const cell = (value: string) => value.replace(/[\r\n|]+/g, " ").replace(/</g, "&lt;");
 
-export function redReportMarkdown(subject: string, assessment: RedAssessment, results: ReconResults | undefined, extras: RedExtras, at: string): string {
+export function redReportMarkdown(
+  subject: string, assessment: RedAssessment, results: ReconResults | undefined, extras: RedExtras, at: string, changes?: RedChanges | null,
+): string {
   const { summary } = assessment;
   const lines = [
     `# Red Team Recon report: ${cell(subject)}`,
@@ -497,46 +999,81 @@ export function redReportMarkdown(subject: string, assessment: RedAssessment, re
     "",
     "## Summary",
     "",
+    `- Risk grade: ${summary.grade} (${summary.score}/100)`,
     `- Highest severity: ${summary.worst}`,
     ...SEVERITIES.map(level => `- ${level}: ${summary.counts[level]}`),
     `- Subdomains in certificate logs: ${summary.subdomains ?? "n/a"}`,
-    `- Open ports seen by Shodan InternetDB: ${summary.openPorts ?? "not checked"}`,
-    `- CVEs reported by Shodan InternetDB: ${summary.cves ?? "not checked"}`,
+    `- Addresses checked in Shodan InternetDB: ${summary.addressesChecked ?? "not checked"}`,
+    `- Open ports: ${summary.openPorts ?? "not checked"}`,
+    `- CVEs: ${summary.cves ?? "not checked"}${summary.kev ? ` (${summary.kev} in CISA KEV)` : ""}`,
     `- Takeover candidates: ${summary.takeoverCandidates ?? "not checked"}`,
+    `- Mail provider: ${cell(assessment.mail.provider ?? "unknown")}`,
+    ...(assessment.tech.length ? [`- Web technology: ${cell(assessment.tech.join(", "))}`] : []),
     "",
     "## Findings",
     "",
-    assessment.findings.length ? "| Severity | Category | Finding | Evidence | Fix |\n|---|---|---|---|---|" : "No findings.",
-    ...assessment.findings.map(item => `| ${item.severity} | ${cell(item.category)} | ${cell(item.title)} | ${cell(item.evidence)} | ${cell(item.action)} |`),
+    assessment.findings.length ? "| Severity | Category | Finding | Evidence | Fix | ATT&CK |\n|---|---|---|---|---|---|" : "No findings.",
+    ...assessment.findings.map(item => `| ${item.severity} | ${cell(item.category)} | ${cell(item.title)} | ${cell(item.evidence)} | ${cell(item.action)} | ${
+      item.technique && ATTACK_TECHNIQUES[item.technique] ? `${item.technique} ${ATTACK_TECHNIQUES[item.technique].name}` : ""} |`),
   ];
+  if (assessment.tactics.length) {
+    lines.push("", "## MITRE ATT&CK mapping", "", ...assessment.tactics.flatMap(group => [
+      `- ${group.tactic}`, ...group.techniques.map(technique => `  - ${technique.id} ${technique.name}: ${technique.findings.length} finding${technique.findings.length === 1 ? "" : "s"}`),
+    ]));
+  }
+  if (changes) {
+    lines.push("", `## Changes since ${changes.since}`, "", `- Score ${changes.scoreBefore} → ${changes.scoreAfter}`,
+      ...changes.newFindings.map(item => `- New: [${item.severity}] ${cell(item.title)}`),
+      ...changes.resolved.map(item => `- Resolved: [${item.severity}] ${cell(item.title)}`),
+      ...changes.worse.map(item => `- Worse: ${cell(item.finding.title)} (${item.before} → ${item.finding.severity})`),
+      ...changes.better.map(item => `- Better: ${cell(item.finding.title)} (${item.before} → ${item.finding.severity})`),
+      ...(changes.newPorts.length ? [`- New open ports: ${changes.newPorts.join(", ")}`] : []),
+      ...(changes.closedPorts.length ? [`- Closed ports: ${changes.closedPorts.join(", ")}`] : []),
+      ...(changes.newCves.length ? [`- New CVEs: ${changes.newCves.join(", ")}`] : []),
+      ...(changes.newSubdomains.length ? [`- New subdomains: ${changes.newSubdomains.map(cell).join(", ")}`] : []));
+  }
+  if (extras.cves?.length) {
+    lines.push("", "## CVE priority (EPSS, CVSS, CISA KEV)", "", ...extras.cves.map(item => `- ${describeCve(item)}${item.summary ? `: ${cell(item.summary)}` : ""}`));
+  }
   if (results?.certificates?.names.length) {
     lines.push("", "## Subdomains seen in certificate logs", "", ...results.certificates.names.map(name => `- ${cell(name)}`));
   }
   if (extras.exposure?.length) {
     lines.push("", "## Exposure (Shodan InternetDB)", "", ...extras.exposure.map(host =>
-      `- ${cell(host.address)}: ${host.status === "ok" ? `ports ${host.ports.join(", ") || "none"}; CVEs ${host.vulns.join(", ") || "none"}` : host.status === "none" ? "no data" : "lookup unavailable"}`));
+      `- ${cell(host.address)}${host.names?.length ? ` (${host.names.map(cell).join(", ")})` : ""}: ${host.status === "ok"
+        ? `ports ${host.ports.join(", ") || "none"}; CVEs ${host.vulns.join(", ") || "none"}` : host.status === "none" ? "no data" : "lookup unavailable"}`));
   }
   return lines.join("\n") + "\n";
 }
 
-export function redReportJson(subject: string, assessment: RedAssessment, results: ReconResults | undefined, extras: RedExtras, at: string): string {
+export function redReportJson(
+  subject: string, assessment: RedAssessment, results: ReconResults | undefined, extras: RedExtras, at: string, changes?: RedChanges | null,
+): string {
   return JSON.stringify({
     tool: "Globe Red Team Recon",
+    version: 2,
     notice: "Passive public lookups only. Authorized assessments only.",
     subject,
     generatedAt: at,
     summary: assessment.summary,
-    findings: assessment.findings,
+    findings: assessment.findings.map(item => ({ ...item, attack: item.technique ? ATTACK_TECHNIQUES[item.technique] ?? null : null })),
+    attack: assessment.tactics.map(group => ({ tactic: group.tactic, techniques: group.techniques.map(t => ({ id: t.id, name: t.name, findings: t.findings.map(f => f.id) })) })),
+    mail: assessment.mail,
+    tech: assessment.tech,
+    changes: changes ?? null,
     subdomains: results?.certificates?.names ?? [],
     exposure: extras.exposure ?? null,
+    cves: extras.cves ?? null,
     takeover: extras.takeover ?? null,
     headers: extras.headers ?? null,
+    wellKnown: extras.wellKnown ?? null,
+    limited: extras.limited ?? false,
   }, null, 2) + "\n";
 }
 
 export function redReportResponse(
   format: "md" | "json", subject: string, assessment: RedAssessment, results: ReconResults | undefined, extras: RedExtras,
-  applySecurityHeaders: (headers: Headers) => void,
+  applySecurityHeaders: (headers: Headers) => void, changes?: RedChanges | null,
 ): Response {
   const at = new Date().toISOString();
   const safe = subject.replace(/[^a-z0-9.-]/gi, "_").slice(0, 80);
@@ -549,7 +1086,7 @@ export function redReportResponse(
   });
   applySecurityHeaders(headers);
   return new Response(
-    format === "md" ? redReportMarkdown(subject, assessment, results, extras, at) : redReportJson(subject, assessment, results, extras, at),
+    format === "md" ? redReportMarkdown(subject, assessment, results, extras, at, changes) : redReportJson(subject, assessment, results, extras, at, changes),
     { headers },
   );
 }

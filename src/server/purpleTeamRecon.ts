@@ -2,6 +2,7 @@ import { readBoundedText } from "./boundedBody";
 import { parseReconAddress, type ReconAddress } from "../reconAddress";
 import type { PurpleFinding } from "./purpleTeamFindings";
 import type { MailPolicyReview } from "./purpleTeamMail";
+import type { RedExtras } from "./redTeamRecon";
 
 export const RECON_PATH = "/admin/purple-team/recon";
 export const RECON_CERTIFICATE_PATH = RECON_PATH + "/certificate";
@@ -41,6 +42,7 @@ export type ReconResults = {
   certificates: CertificateResults | null;
   mail?: MailPolicyReview;
   purpleFindings?: PurpleFinding[];
+  red?: RedExtras;
 };
 
 export type AddressPki = {
