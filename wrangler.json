@@ -15,6 +15,10 @@
         "PurpleTeamHost",
         "PurpleTeamDirectory"
       ]
+    },
+    {
+      "tag": "v3",
+      "new_sqlite_classes": ["MarketOrderStore"]
     }
   ],
   "assets": {
@@ -28,6 +32,7 @@
   },
   "durable_objects": {
     "bindings": [
+      { "name": "MARKET_ORDERS", "class_name": "MarketOrderStore" },
       {
         "class_name": "Globe",
         "name": "Globe"

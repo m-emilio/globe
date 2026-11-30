@@ -1,3 +1,5 @@
+import { AdminMarketOrders } from "./AdminMarketOrders";
+import { marketSignInDestination } from "./marketNavigation";
 import React, { Suspense } from "react";
 import { createPortal } from "react-dom";
 import type { GlobeApi } from "./useGlobeApp";
@@ -93,6 +95,7 @@ function AccessBadge({
 }
 
 export function AppChunk0({ b, standaloneFeed }: { b: GlobeApi; standaloneFeed: boolean }) {
+  const marketSignIn = marketSignInDestination();
   const { activityFeed, activityFilter, adminAllowlistConfigured, adminAudit, adminBusy, adminClaim, adminClaimAll, adminDeleteUser, adminElevationExpiresAt, adminElevationValid, adminError, adminGrant, adminGrantKind, adminLookup, adminLookupUser, adminMessage, adminNote, adminQuery, adminSessionId, adminUsers, adminUsersComplete, adminUsersCursor, adminUsersFilter, authBusy, authError, authMessage, authMode, authUser, chatMessages, checkoutBusy, clearActivityFeed, clearAdminElevation, clearSensitiveAuthState, counter, deviceKeys, dismissSiteTour, exportAead, exportAeadMode, exportAllowUnencrypted, exportArgonMemExp, exportArgonParallel, exportArgonPasses, exportCipher, exportPassphrase, exportPassphrase2, exportS2k, exportS2kIterByte, fetchNearbyMapForTransit, forecastView, generatedPublic, handleActivityFilterChange, handleDeviceSignIn, handleExportPrivateKey, handleGenerateKeypair, handleImportDeviceKey, handleRemoveDeviceKey, isAdmin, isCompactFeed, isFeedPaused, keyGenProfile, keyPassphrase, liveFeedAccess, loadAdminUsers, loadLocalTransit, loadNearbyPaths, loadWeatherFeed, navBarRef, nearbyError, nearbyPreview, nearbyRadiusM, nearbyStatus, paymentRequired, refreshDeviceKeys, regPublicKey, registerWithPublicKey, runRateLimitedButtonAction, selectedDeviceFp, selectedDeviceKey, sendChatMessage, setAdminError, setAdminLookupUser, setAdminMessage, setAdminNote, setAdminQuery, setAdminSessionId, setAdminUsers, setAdminUsersFilter, setAuthError, setAuthMessage, setAuthMode, setExportAead, setExportAeadMode, setExportAllowUnencrypted, setExportArgonMemExp, setExportArgonParallel, setExportArgonPasses, setExportCipher, setExportPassphrase, setExportPassphrase2, setExportS2k, setExportS2kIterByte, setForecastView, setIsCompactFeed, setIsFeedPaused, setKeyGenProfile, setKeyPassphrase, setRegPublicKey, setSelectedDeviceFp, setShowActivityMenu, setShowAdminPanel, setShowAuthPanel, setShowImportDevice, setShowMenu, setShowNearbyPanel, setShowTransitPanel, setShowWeatherForecast, setShowWeatherPanel, setSocketStatus, showActivityMenu, showAdminPanel, showAuthPanel, showImportDevice, showNearbyPanel, showSiteTour, showTransitPanel, showWeatherForecast, showWeatherPanel, socket, socketStatus, startTransitCheckout, transitDistanceM, transitError, transitPreview, transitStatus, unlockAdminPrivileges, weatherError, weatherFeed, weatherGlow, weatherStatus } = b;
   return (
     <>
@@ -148,6 +151,10 @@ export function AppChunk0({ b, standaloneFeed }: { b: GlobeApi; standaloneFeed: 
                 ×
               </button>
             </div>
+            {marketSignIn && <p className="market-sign-in-context">
+              Use your Globe device identity to return to {marketSignIn.label}.{" "}
+              <a href={marketSignIn.href}>Back to FederalKey Market</a>
+            </p>}
             <p className="auth-modal-copy">
               You do <strong>not</strong> upload a private key to log in. The
               browser keeps the private key on this device; the server only gets
@@ -674,7 +681,7 @@ export function AppChunk0({ b, standaloneFeed }: { b: GlobeApi; standaloneFeed: 
             aria-label="Admin portal"
           >
             <div className="auth-modal-header">
-              <strong>Admin · Transit support</strong>
+              <strong>Globe Admin</strong>
               <button
                 type="button"
                 className="nearby-close"
@@ -774,6 +781,7 @@ export function AppChunk0({ b, standaloneFeed }: { b: GlobeApi; standaloneFeed: 
                     {new Date(adminElevationExpiresAt).toLocaleTimeString()}
                   </div>
                 )}
+                <AdminMarketOrders elevated={adminElevationValid()} />
                 {adminElevationValid() && authUser && (
                   <div className="auth-modal-actions auth-row">
                     <button

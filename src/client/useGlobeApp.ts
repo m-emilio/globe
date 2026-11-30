@@ -1,3 +1,4 @@
+import { marketSignInDestination } from "./marketNavigation";
 import React, { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import { rememberAdminElevation } from "./adminElevation";
 import { type GlobeArc, type GlobeChoroplethRegion, type GlobeHeatZone } from "./CobeGlobe";
@@ -91,8 +92,7 @@ import {
 
 export function useGlobeApp() {
 const isTradePulsePreview = getIsTradePulsePreview();
-  const marketSignIn = window.location.pathname === "/" &&
-    new URLSearchParams(window.location.search).get("signin") === "market";
+  const marketSignIn = marketSignInDestination();
   const [showSiteTour, setShowSiteTour] = useState(() => !marketSignIn && shouldShowSiteTour());
   const dismissSiteTour = useCallback(() => {
     markSiteTourSeen();
@@ -229,7 +229,7 @@ const isTradePulsePreview = getIsTradePulsePreview();
   const [authMessage, setAuthMessage] = useState("");
   const [authError, setAuthError] = useState("");
   const [authMode, setAuthMode] = useState<"login" | "register">("login");
-  const [showAuthPanel, setShowAuthPanel] = useState(marketSignIn);
+  const [showAuthPanel, setShowAuthPanel] = useState(Boolean(marketSignIn));
   // Prefetch OpenPGP (~380KB) only when Auth is open — not on first paint
   useEffect(() => {
     if (!showAuthPanel) return;
@@ -251,9 +251,8 @@ const isTradePulsePreview = getIsTradePulsePreview();
     useState(false);
   const [showAdminPanel, setShowAdminPanel] = useState(false);
   useEffect(() => {
-    if (isAdmin && new URLSearchParams(window.location.search).get("admin") === "containment") {
-      setShowAdminPanel(true);
-    }
+    const panel = new URLSearchParams(window.location.search).get("admin");
+    if (isAdmin && (panel === "containment" || panel === "market")) setShowAdminPanel(true);
   }, [isAdmin]);
   const [adminQuery, setAdminQuery] = useState("");
   const [adminLookupUser, setAdminLookupUser] = useState<{
@@ -362,7 +361,7 @@ const isTradePulsePreview = getIsTradePulsePreview();
         setAuthUser(data.user);
         setIsAdmin(Boolean(data.isAdmin));
         setAdminAllowlistConfigured(Boolean(data.adminAllowlistConfigured));
-        if (marketSignIn) window.location.replace("/market#cart");
+        if (marketSignIn) window.location.replace(marketSignIn.href);
         return data.user;
       }
       setAuthUser(null);

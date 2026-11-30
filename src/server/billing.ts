@@ -9,6 +9,7 @@
  */
 
 import Stripe from "stripe";
+import { marketOrders, marketSessionPattern as CHECKOUT_SESSION_ID, type MarketOrderBindings, type MarketPurchase } from "./marketOrderStore";
 import { BodyLimitError, readBoundedRequestText } from "./boundedBody";
 import {
   integrationIdentifier,
@@ -45,7 +46,7 @@ const STRIPE_CHECKOUT_HOSTS = new Set([
   "checkout.stripe.com",
 ]);
 
-export type BillingEnv = AuthEnv & {
+export type BillingEnv = AuthEnv & MarketOrderBindings & {
   STRIPE_SECRET_KEY?: string;
   STRIPE_WEBHOOK_SECRET?: string;
   STRIPE_PRICE_ID?: string;
@@ -747,8 +748,12 @@ export async function handleStripeWebhook(
   ) {
     const checkout = event.data.object as Stripe.Checkout.Session;
     if (isMarketMetadata(checkout.metadata)) {
-      await recordMarketOrder(env, checkout);
-      return json({ received: true }, { status: 200 }, applySecurityHeaders);
+      try {
+        await recordMarketOrder(env, checkout);
+        return json({ received: true }, { status: 200 }, applySecurityHeaders);
+      } catch {
+        return json({ error: "order_recording_unavailable" }, { status: 503 }, applySecurityHeaders);
+      }
     }
     const userId =
       typeof checkout.client_reference_id === "string"
@@ -900,58 +905,51 @@ export async function getPaymentStatus(
   );
 }
 
-const MARKET_ORDER_PREFIX = "market:order:";
-const CHECKOUT_SESSION_ID = /^cs_(test_|live_)?[a-zA-Z0-9]{8,200}$/;
-
-type MarketOrderRecord = {
-  userId: string;
-  sessionId: string;
-  skus: MarketSku[];
-  paymentStatus: "paid";
-  amountTotal: number | null;
-  currency: string | null;
-  recordedAt: string;
-};
-
-function marketOrderKey(sessionId: string) {
-  return `${MARKET_ORDER_PREFIX}${sessionId}`;
-}
-
-function marketOrderBody(record: Pick<MarketOrderRecord, "skus" | "amountTotal" | "currency" | "paymentStatus">) {
-  return {
-    paid: record.paymentStatus === "paid",
-    market: true,
-    skus: record.skus,
-    names: record.skus.map((sku) => MARKET_ITEMS[sku].name),
-    amountTotal: record.amountTotal,
-    currency: record.currency,
-  };
+function marketOrderBody(record: MarketPurchase) {
+  const { skus, names, amountTotal, currency } = record;
+  return { paid: true, market: true, skus, names, amountTotal, currency };
 }
 
 async function recordMarketOrder(
   env: BillingEnv,
   checkout: Stripe.Checkout.Session,
-): Promise<MarketOrderRecord | null> {
-  if (!env.BILLING_KV || !isMarketMetadata(checkout.metadata)) return null;
-  if (checkout.payment_status !== "paid") return null;
-  const userId =
-    typeof checkout.client_reference_id === "string"
-      ? checkout.client_reference_id.trim()
-      : "";
-  if (!/^[a-f0-9]{16,64}$/i.test(userId)) return null;
-  const record: MarketOrderRecord = {
+): Promise<MarketPurchase | null> {
+  if (!isMarketMetadata(checkout.metadata) || checkout.payment_status !== "paid") return null;
+  const userId = checkout.client_reference_id?.trim() || "";
+  if (!/^[a-f0-9]{16,64}$/i.test(userId) || !CHECKOUT_SESSION_ID.test(checkout.id)) return null;
+  const skus = marketSkusFromMetadata(checkout.metadata?.skus);
+  if (!skus.length || !Number.isFinite(checkout.created)) return null;
+  return marketOrders(env).record({
     userId,
     sessionId: checkout.id,
-    skus: marketSkusFromMetadata(checkout.metadata?.skus),
-    paymentStatus: "paid",
+    skus,
+    names: skus.map((sku) => MARKET_ITEMS[sku].name),
     amountTotal: typeof checkout.amount_total === "number" ? checkout.amount_total : null,
     currency: typeof checkout.currency === "string" && /^[a-z]{3}$/.test(checkout.currency) ? checkout.currency : null,
-    recordedAt: new Date().toISOString(),
-  };
-  await env.BILLING_KV.put(marketOrderKey(checkout.id), JSON.stringify(record), {
-    expirationTtl: 60 * 60 * 24 * 365,
+    orderedAt: new Date(checkout.created * 1000).toISOString(),
   });
-  return record;
+}
+
+export async function listCustomerMarketOrders(
+  request: Request,
+  env: BillingEnv,
+  applySecurityHeaders?: SecurityHeadersFn,
+): Promise<Response> {
+  const limited = await rateLimitDurable(env, `billing:market-orders:${clientIp(request)}`, 30, 60_000, applySecurityHeaders);
+  if (limited) return limited;
+  const auth = await getSessionUser(request, env);
+  if (!auth) return json({ error: "login_required" }, { status: 401 }, applySecurityHeaders);
+  const after = new URL(request.url).searchParams.get("after");
+  if (after && !CHECKOUT_SESSION_ID.test(after)) return json({ error: "invalid_cursor" }, { status: 400 }, applySecurityHeaders);
+  try {
+    const { orders, next, importing } = await marketOrders(env).list(auth.user.id, after, null);
+    return json({
+      orders: orders.map(({ userId, skus, revision, ...order }) => order),
+      next, importing,
+    }, {}, applySecurityHeaders);
+  } catch {
+    return json({ error: "orders_unavailable" }, { status: 503 }, applySecurityHeaders);
+  }
 }
 
 /**
@@ -1028,7 +1026,7 @@ export async function createMarketCheckout(
   }
 
   const secret = env.STRIPE_SECRET_KEY?.trim();
-  if (!secret || !env.BILLING_KV) {
+  if (!secret || !env.BILLING_KV || !env.MARKET_ORDERS) {
     return json(
       { error: "stripe_not_configured", message: "Stripe is not configured on this deployment." },
       { status: 503 },
@@ -1116,17 +1114,15 @@ export async function getMarketOrder(
     return json({ error: "session_id_required" }, { status: 400 }, applySecurityHeaders);
   }
 
-  const stored = await env.BILLING_KV.get(marketOrderKey(sessionId));
-  if (stored) {
-    try {
-      const record = JSON.parse(stored) as MarketOrderRecord;
-      if (record.userId !== auth.user.id || record.sessionId !== sessionId) {
-        return json({ error: "session_user_mismatch" }, { status: 403 }, applySecurityHeaders);
-      }
-      return json(marketOrderBody(record), { status: 200 }, applySecurityHeaders);
-    } catch {
-      return json({ error: "order_unreadable" }, { status: 502 }, applySecurityHeaders);
+  try {
+    const record = await marketOrders(env).find(sessionId);
+    if (record) {
+      return record.userId === auth.user.id
+        ? json(marketOrderBody(record), { status: 200 }, applySecurityHeaders)
+        : json({ error: "session_user_mismatch" }, { status: 403 }, applySecurityHeaders);
     }
+  } catch {
+    return json({ error: "orders_unavailable" }, { status: 503 }, applySecurityHeaders);
   }
 
   const secret = env.STRIPE_SECRET_KEY?.trim();

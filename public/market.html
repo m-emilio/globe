@@ -3,11 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#101411">
-  <meta name="description" content="Explore FederalKey PKI audits, architecture consulting and editable assessment report templates.">
-  <title>PKI Services · FederalKey Market</title>
-  <link rel="stylesheet" href="/market.css?v=1">
-  <script src="/market.js?v=2" defer></script>
+  <meta name="theme-color" content="#0a0907">
+  <meta name="description" content="FederalKey auditing and consulting for security, compliance, managed IT and technology projects.">
+  <title>Auditing and Consulting · FederalKey Market</title>
+  <link rel="stylesheet" href="/market.css?v=2">
+  <script src="/market.js?v=3" defer></script>
   <script src="/market-quotes.js?v=1" defer></script>
 </head>
 <body>
@@ -17,7 +17,7 @@
       <a class="brand" href="/market" aria-label="FederalKey Market"><strong>FederalKey</strong><span>Market</span></a>
       <nav aria-label="Market navigation">
         <a href="/">Globe</a>
-        <a href="https://federalkey.org">Contact</a>
+        <a href="#orders">Orders</a>
         <button type="button" id="open-cart" aria-haspopup="dialog" aria-controls="cart">Cart (<span id="count">0</span>)</button>
       </nav>
     </div>
@@ -32,14 +32,29 @@
   </aside>
   <main class="wrap" id="overview">
     <section id="catalog" aria-labelledby="services-title">
-      <h1 id="services-title">PKI audits and<br>architecture consulting<span class="point">.</span></h1>
+      <h1 id="services-title">Auditing &amp; Consulting</h1>
+      <p class="intro">Security, compliance and technology services for the systems your organization depends on.</p>
       <div class="listings" id="catalog-list"><p role="status">Loading services…</p></div>
       <noscript>Enable JavaScript to load current prices and add a service to your cart.</noscript>
     </section>
+    <section class="library scope" aria-labelledby="practice-title">
+      <h2 id="practice-title">Areas of practice</h2>
+      <div class="practice-grid">
+        <div><h3>Identity and physical access</h3><p>Access provisioning, virtual and physical smart cards, PKI and physical access control systems.</p></div>
+        <div><h3>IT and application security</h3><p>Managed IT and security, network operations, and full-stack web development.</p></div>
+        <div><h3>Industrial and clinical systems</h3><p>Manufacturing operations and execution systems, energy infrastructure, and clinical applications and biomedical devices.</p></div>
+        <div><h3>Compliance and defense contracting</h3><p>FIPS, PCI DSS, SOX, GDPR, GLBA, NERC CIP, NIST, ISO/IEC 27000 and 27001, ITAR, ICS/OT, CMMC and FedRAMP.</p></div>
+      </div>
+      <a href="https://federalkey.org/">More about FederalKey</a>
+    </section>
     <section class="library" id="templates" aria-labelledby="templates-title">
       <h2 id="templates-title">Report templates</h2>
-      <p>Choose a framework to download an editable Word template for your audit or architecture review.</p>
-      <ul class="downloads">
+      <p>Editable Word templates for PKI-related reviews across 13 frameworks.</p>
+      <div class="access-box" id="template-access">
+        <p id="template-status" role="status">Checking your Globe session…</p>
+        <a class="action" id="template-sign-in" href="/?signin=market-templates" hidden>Sign in to access templates</a>
+      </div>
+      <ul class="downloads" id="template-list" hidden>
         <li><a href="/market-reports/hipaa.docx" download>HIPAA and ePHI<span aria-hidden="true">↓</span></a></li>
         <li><a href="/market-reports/fips.docx" download>FIPS 140-3<span aria-hidden="true">↓</span></a></li>
         <li><a href="/market-reports/pci-dss.docx" download>PCI DSS<span aria-hidden="true">↓</span></a></li>
@@ -55,7 +70,22 @@
         <li><a href="/market-reports/fedramp.docx" download>FedRAMP<span aria-hidden="true">↓</span></a></li>
       </ul>
     </section>
+    <section class="library" id="orders" aria-labelledby="orders-title">
+      <h2 id="orders-title">Your orders</h2>
+      <p>View paid purchases and track their fulfillment.</p>
+      <div class="access-box">
+        <p id="orders-status" role="status">Checking your Globe session…</p>
+        <a class="action" id="orders-sign-in" href="/?signin=market-orders" hidden>Sign in to view orders</a>
+        <ol id="order-list" class="order-list"></ol>
+        <button class="plain" type="button" id="orders-more" hidden>Load more</button>
+      </div>
+    </section>
   </main>
+  <footer class="wrap market-footer">
+    <a href="https://federalkey.org/">FederalKey</a>
+    <a href="mailto:emilio@federalkey.org">Contact</a>
+    <a id="market-admin" href="/?admin=market" hidden>Manage orders</a>
+  </footer>
   <dialog id="cart" aria-labelledby="cart-title">
     <div class="cart-head">
       <h2 id="cart-title">Your cart</h2>
