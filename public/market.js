@@ -21,6 +21,10 @@
   let orderNeedsSignIn = false;
   let pendingOrder = "";
   const addButtons = new Map();
+  let ordersLoaded = false;
+  let ordersBusy = false;
+  let nextOrder = null;
+  const fulfillment = { received: "Order received", in_progress: "In progress", completed: "Completed", canceled: "Canceled" };
 
   function node(tag, text, className) {
     const result = document.createElement(tag);
@@ -159,12 +163,89 @@
     try {
       const response = await fetch("/api/auth/me", { credentials: "same-origin", cache: "no-store" });
       if (!response.ok && response.status !== 401) throw new Error();
-      signedIn = response.ok && (await response.json()).authenticated === true;
+      const session = response.ok ? await response.json() : null;
+      signedIn = session?.authenticated === true;
+      byId("market-admin").hidden = !(signedIn && session.isAdmin);
     } catch {
       signedIn = "unavailable";
     }
     paintCart();
+    paintMemberAccess();
   }
+
+  function paintMemberAccess() {
+    const member = signedIn === true;
+    if (!member) byId("market-admin").hidden = true;
+    byId("template-list").hidden = !member;
+    byId("template-access").hidden = member;
+    byId("template-sign-in").hidden = signedIn !== false;
+    byId("orders-sign-in").hidden = signedIn !== false;
+    const text = signedIn === false ? "Use your Globe identity to continue." :
+      signedIn === "unavailable" ? "Globe could not check your session. Reload to try again." :
+      "Checking your Globe session…";
+    byId("template-status").textContent = text;
+    if (!member) {
+      byId("orders-status").textContent = text;
+      byId("order-list").replaceChildren();
+      byId("orders-more").hidden = true;
+      ordersLoaded = false;
+    } else if (!ordersLoaded && !pendingOrder) {
+      void loadOrders();
+    }
+  }
+
+  function orderEntry(order) {
+    const entry = document.createElement("li");
+    const price = order.currency && Number.isSafeInteger(order.amountTotal)
+      ? new Intl.NumberFormat(undefined, { style: "currency", currency: order.currency }).format(order.amountTotal / 100)
+      : "—";
+    entry.append(
+      node("strong", order.names.join(" + ")),
+      node("strong", price),
+      node("span", new Date(order.orderedAt).toLocaleDateString() + " · " + order.sessionId.slice(-12), "order-meta"),
+      node("span", fulfillment[order.fulfillment], "order-state"),
+    );
+    return entry;
+  }
+
+  async function loadOrders(after = null) {
+    if (ordersBusy) return;
+    ordersBusy = true;
+    const label = byId("orders-status");
+    const more = byId("orders-more");
+    const list = byId("order-list");
+    more.disabled = true;
+    nextOrder = after;
+    label.textContent = "Loading orders…";
+    try {
+      const response = await fetch("/api/market/orders" + (after ? "?after=" + encodeURIComponent(after) : ""), { cache: "no-store" });
+      if (response.status === 401) {
+        signedIn = false;
+        paintCart();
+        paintMemberAccess();
+        return;
+      }
+      if (!response.ok) throw new Error();
+      const page = await response.json();
+      if (!after) list.replaceChildren();
+      list.append(...page.orders.map(orderEntry));
+      ordersLoaded = true;
+      nextOrder = page.importing ? null : page.next;
+      label.textContent = page.importing ? "Earlier purchases are being added to your history." :
+        list.childElementCount ? "" : "You have no paid market orders yet.";
+      more.hidden = !nextOrder && !page.importing;
+      more.textContent = page.importing ? "Check for earlier purchases" : "Load more";
+    } catch {
+      label.textContent = "Order history could not load.";
+      more.hidden = false;
+      more.textContent = "Try again";
+    } finally {
+      ordersBusy = false;
+      more.disabled = false;
+    }
+  }
+
+  byId("orders-more").addEventListener("click", () => void loadOrders(nextOrder));
 
   function stripeUrl(value) {
     try {
@@ -193,6 +274,7 @@
       if (response.status === 401) {
         signedIn = false;
         message("Sign in to continue with your saved cart.");
+        paintMemberAccess();
         return;
       }
       const body = await response.json();
@@ -240,7 +322,12 @@
       history.replaceState(null, "", "/market#cart");
     } catch {
       message("Payment confirmation is pending. Check again before starting another checkout.", true);
-    } finally { checkingOrder = false; paintCart(); }
+    } finally {
+      checkingOrder = false;
+      paintCart();
+      if (signedIn === true) void loadOrders();
+      else paintMemberAccess();
+    }
   }
 
   openButton.addEventListener("click", openCart);

@@ -1,3 +1,5 @@
+import { isFulfillmentStatus } from "../marketOrders";
+import { marketOrders, marketSessionPattern } from "./marketOrderStore";
 import { parseReconAddress } from "../reconAddress";
 /**
  * Admin API — defense in depth (not “isAdmin flag on the client”).
@@ -1294,6 +1296,55 @@ async function requireAdminMutation(
   if (fingerprintDenied) return { ok: false, response: fingerprintDenied };
 
   return gate;
+}
+
+export async function adminMarketOrders(
+  request: Request,
+  env: AdminEnv,
+  applySecurityHeaders?: SecurityHeadersFn,
+): Promise<Response> {
+  const write = request.method === "POST";
+  const gate = await (write ? requireAdminMutation : requireAdminSession)(request, env, applySecurityHeaders);
+  if (!gate.ok) return gate.response;
+  const send = (data: unknown, status = 200) => json(data, { status }, applySecurityHeaders);
+  try {
+    const ledger = marketOrders(env);
+    if (!write) {
+      const params = new URL(request.url).searchParams;
+      const orderId = params.get("order");
+      if (orderId !== null) {
+        if (!marketSessionPattern.test(orderId)) return send({ error: "invalid_order" }, 400);
+        const events = await ledger.history(orderId);
+        return events ? send({ events }) : send({ error: "order_not_found" }, 404);
+      }
+      const after = params.get("after");
+      const status = params.get("status");
+      if ((after && !marketSessionPattern.test(after)) || (status !== null && !isFulfillmentStatus(status))) {
+        return send({ error: "invalid_filter" }, 400);
+      }
+      const page = await ledger.list(null, after, status);
+      return send({ ...page, orders: page.orders.map(({ skus, ...order }) => order) });
+    }
+
+    let body: { sessionId?: unknown; revision?: unknown; status?: unknown } | undefined;
+    try {
+      body = await readJsonBody(request, 2048) as typeof body;
+    } catch (error) {
+      if (error instanceof BodyLimitError) return bodyTooLargeResponse(applySecurityHeaders);
+      return send({ error: "invalid_payload" }, 400);
+    }
+    if (typeof body?.sessionId !== "string" || !marketSessionPattern.test(body.sessionId) ||
+        typeof body.revision !== "number" || !Number.isSafeInteger(body.revision) || body.revision < 0 ||
+        !isFulfillmentStatus(body.status)) {
+      return send({ error: "invalid_order_update" }, 400);
+    }
+    const outcome = await ledger.update(body.sessionId, body.revision, body.status, gate.user.id);
+    if (outcome === "missing") return send({ error: "order_not_found" }, 404);
+    if (outcome === "conflict") return send({ error: "order_changed", message: "This order changed. Reload it before saving again." }, 409);
+    return send({ saved: true });
+  } catch {
+    return send({ error: "orders_unavailable" }, 503);
+  }
 }
 
 export async function adminStatus(

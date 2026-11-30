@@ -8823,3 +8823,20 @@ button[aria-busy="true"],
   opacity: 0.7;
   grid-column: 2;
 }
+
+.market-sign-in-context {
+  color: #f1dbab;
+  border-inline-start: 2px solid #c89c4b;
+  padding-inline-start: 12px;
+  margin-block: 12px;
+}
+.market-sign-in-context a { color: #f0cb85; text-underline-offset: .2em; }
+.admin-market-orders { margin-block: 16px; }
+.admin-market-row { border-block-start: 1px solid #526050; padding-block: 12px; }
+.admin-market-row p { margin-block: 4px; overflow-wrap: anywhere; }
+.admin-market-orders select {
+  background: #101710;
+  color: #fff;
+  border: 1px solid #687865;
+  padding: 7px;
+}

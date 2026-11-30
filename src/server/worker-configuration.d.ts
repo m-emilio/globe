@@ -3,6 +3,7 @@
 // Runtime types generated with workerd@1.20250617.0 2025-04-01 
 declare namespace Cloudflare {
 	interface Env {
+		MARKET_ORDERS: DurableObjectNamespace<import("./index").MarketOrderStore>;
 		Globe: DurableObjectNamespace<import("./index").Globe>;
 		PURPLE_TEAM_HOSTS: DurableObjectNamespace<import("./index").PurpleTeamHost>;
 		PURPLE_TEAM_DIRECTORY: DurableObjectNamespace<import("./index").PurpleTeamDirectory>;

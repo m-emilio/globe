@@ -2,21 +2,20 @@
 export const MARKET_ITEMS = {
   auditing: {
     name: "Auditing",
-    title: "PKI Audit",
-    summary: "Dev/Test PKI auditing for internal and external environments.",
-    audience: "Review an existing certificate infrastructure in development or test.",
-    scope: "Certificate issuance, renewal and trust boundaries across the agreed internal or external environments.",
-    deliverable: "A record of the evidence reviewed, findings and recommended actions using the selected report template.",
+    title: "Auditing",
+    summary: "Assess security controls, operational practices and compliance evidence.",
+    audience: "Assess how your security controls work across enterprise, cloud, industrial and clinical environments.",
+    scope: "Review identity and access, smart cards and PKI, networks and managed IT, full-stack applications, physical access controls, industrial or clinical systems, and evidence against agreed compliance requirements.",
+    deliverable: "An assessment report covering the scope, evidence reviewed, findings and prioritized remediation.",
     amountCents: 250_000,
   },
   consulting: {
     name: "Consulting",
-    title: "PKI Consulting",
-    summary:
-      "Advisory on cryptographic protocols, smart cards, end user devices, back-end servers, and HSMs.",
-    audience: "Plan how devices, applications and key custodians will establish trust.",
-    scope: "Architecture choices for cryptographic protocols, smart cards, endpoint devices, servers and hardware security modules.",
-    deliverable: "A decision record covering the design options, tradeoffs and next steps for the agreed question.",
+    title: "Consulting",
+    summary: "Scope, design and plan implementation for security and technology projects.",
+    audience: "Get architecture and implementation guidance for a new system, compliance program or operating environment.",
+    scope: "Architecture, design and deployment planning for managed IT and security, identity and smart cards, PKI, physical access, full-stack web development, and industrial, clinical or defense contracting projects.",
+    deliverable: "A decision record with design options, tradeoffs, recommended next steps and a rollout plan for the agreed scope.",
     amountCents: 320_000,
   },
 } as const;

@@ -30,6 +30,7 @@ import {
   adminClaimStripeUsers,
   adminDeleteUser,
   adminElevate,
+  adminMarketOrders,
   adminElevateChallenge,
   adminExportSecurityLog,
   adminGrantTransit,
@@ -59,11 +60,13 @@ import {
   getAccessStatus,
   getMarketCatalog,
   getMarketOrder,
+  listCustomerMarketOrders,
   getPaymentLink,
   getPaymentStatus,
   handleStripeWebhook,
 } from "./billing";
 import { getMarketQuotes } from "./marketQuotes";
+import { marketReport } from "./marketReports";
 import {
   getUnodcHotspotsPreview,
   UNODC_EDGE_CACHE_VERSION,
@@ -4447,6 +4450,7 @@ const UN_WEBTV_PLAYER_CSP = [
 ].join("; ");
 
 
+export { MarketOrderStore } from "./marketOrderStore";
 export { PurpleTeamHost } from "./purpleTeamHost";
 export { PurpleTeamDirectory } from "./purpleTeamDirectory";
 
@@ -4813,6 +4817,10 @@ const worker = {
         await adminStatus(request, env, applySecurityHeaders),
       );
     }
+    if (url.pathname === "/api/admin/market-orders") {
+      if (request.method !== "GET" && request.method !== "POST") return methodNotAllowedResponse("GET, POST");
+      return adminMarketOrders(request, env, applySecurityHeaders);
+    }
     if (url.pathname === "/api/admin/elevate-challenge") {
       if (request.method !== "POST") {
         return methodNotAllowedResponse();
@@ -5007,6 +5015,16 @@ const worker = {
         request,
         withSecurityHeaders(new Response(asset.body, { status: asset.status, headers }), request),
       );
+    }
+
+    if (url.pathname.startsWith("/market-reports/")) {
+      if (!isReadApiMethod(request)) return methodNotAllowedResponse();
+      return withSecurityHeaders(await marketReport(request, env), request);
+    }
+
+    if (url.pathname === "/api/market/orders") {
+      if (request.method !== "GET") return methodNotAllowedResponse("GET");
+      return listCustomerMarketOrders(request, env, applySecurityHeaders);
     }
 
     if (url.pathname === "/api/market/quotes") {
