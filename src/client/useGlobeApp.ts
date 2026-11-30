@@ -91,7 +91,9 @@ import {
 
 export function useGlobeApp() {
 const isTradePulsePreview = getIsTradePulsePreview();
-  const [showSiteTour, setShowSiteTour] = useState(() => shouldShowSiteTour());
+  const marketSignIn = window.location.pathname === "/" &&
+    new URLSearchParams(window.location.search).get("signin") === "market";
+  const [showSiteTour, setShowSiteTour] = useState(() => !marketSignIn && shouldShowSiteTour());
   const dismissSiteTour = useCallback(() => {
     markSiteTourSeen();
     setShowSiteTour(false);
@@ -227,7 +229,7 @@ const isTradePulsePreview = getIsTradePulsePreview();
   const [authMessage, setAuthMessage] = useState("");
   const [authError, setAuthError] = useState("");
   const [authMode, setAuthMode] = useState<"login" | "register">("login");
-  const [showAuthPanel, setShowAuthPanel] = useState(false);
+  const [showAuthPanel, setShowAuthPanel] = useState(marketSignIn);
   // Prefetch OpenPGP (~380KB) only when Auth is open — not on first paint
   useEffect(() => {
     if (!showAuthPanel) return;
@@ -360,6 +362,7 @@ const isTradePulsePreview = getIsTradePulsePreview();
         setAuthUser(data.user);
         setIsAdmin(Boolean(data.isAdmin));
         setAdminAllowlistConfigured(Boolean(data.adminAllowlistConfigured));
+        if (marketSignIn) window.location.replace("/market#cart");
         return data.user;
       }
       setAuthUser(null);

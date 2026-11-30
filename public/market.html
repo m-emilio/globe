@@ -3,95 +3,73 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>FederalKey Market</title>
-  <style>
-    body { margin: 0; font-family: ui-monospace, "Ubuntu Mono", monospace; background: #0e0e0e; color: #d0d0d0; }
-    header { background: #141414; padding: 1rem 2rem; border-bottom: 1px solid #333; display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
-    header .logo { font-size: 1.5rem; color: #42f57b; }
-    header .user-info { font-size: 0.9rem; color: #ccc; }
-    a { color: #dc143c; }
-    a:visited { color: #f54291; }
-    a:hover { color: #f5a142; }
-    .crypto-bar { background: #121212; padding: 0.5rem 1rem; display: flex; gap: 1.5rem; flex-wrap: wrap; font-size: 0.9rem; color: #f5a142; border-bottom: 1px solid #333; }
-    .container { display: flex; }
-    nav { width: 220px; background: #191919; padding: 1.5rem 1rem; border-right: 1px solid #333; }
-    nav h2 { font-size: 1.2rem; margin: 0 0 1rem; color: #42f5b3; }
-    nav ul { list-style: none; padding: 0; margin: 0; }
-    nav li { padding: 0.5rem 0; }
-    main { flex: 1; padding: 1rem 2rem; min-width: 0; }
-    .listings { display: flex; flex-wrap: wrap; gap: 1rem; }
-    .listing { background: #1e1e1e; border: 1px solid #444; padding: 1rem; width: calc(33% - 1rem); box-sizing: border-box; border-radius: 4px; }
-    .listing h3 { margin: 0 0 0.5rem; color: #fff; }
-    .listing p { font-size: 0.85rem; color: #bbb; }
-    button { margin-top: 0.5rem; background: #f54291; color: #fff; border: 0; padding: 0.5rem 1rem; cursor: pointer; border-radius: 4px; font: inherit; }
-    button:hover { background: #dc143c; }
-    button:disabled { opacity: 0.6; cursor: wait; }
-    .cart { margin: 0 0 1.5rem; }
-    .status { min-height: 1.2em; }
-    .status.bad { color: #ffb4a8; }
-    .status.ok { color: #b6f0c2; }
-    @media (max-width: 768px) {
-      header { padding: 1rem; align-items: flex-start; flex-direction: column; }
-      .container { flex-direction: column; }
-      nav { width: auto; border-right: 0; border-bottom: 1px solid #333; }
-      main { padding: 1rem; }
-      .listing { width: 100%; }
-    }
-  </style>
+  <meta name="theme-color" content="#101411">
+  <meta name="description" content="Explore FederalKey PKI audits, architecture consulting and editable assessment report templates.">
+  <title>PKI Services · FederalKey Market</title>
+  <link rel="stylesheet" href="/market.css?v=1">
+  <script src="/market.js?v=2" defer></script>
+  <script src="/market-quotes.js?v=1" defer></script>
 </head>
 <body>
+  <a class="skip" href="#catalog">Skip to services</a>
   <header>
-    <div class="logo">Federalkey</div>
-    <div class="user-info" id="market-user">Checking session…</div>
+    <div class="wrap top">
+      <a class="brand" href="/market" aria-label="FederalKey Market"><strong>FederalKey</strong><span>Market</span></a>
+      <nav aria-label="Market navigation">
+        <a href="/">Globe</a>
+        <a href="https://federalkey.org">Contact</a>
+        <button type="button" id="open-cart" aria-haspopup="dialog" aria-controls="cart">Cart (<span id="count">0</span>)</button>
+      </nav>
+    </div>
   </header>
-  <div class="crypto-bar">
-    <div>BTC: $91,800</div>
-    <div>ETH: $3,500</div>
-    <div>XMR: $380</div>
-  </div>
-  <div class="container">
-    <nav>
-      <h2>Sections</h2>
-      <ul>
-        <li><a href="#overview">Overview</a></li>
-        <li><a href="#catalog">Public Key Infrastructure Market</a></li>
-        <li><a href="/">Globe</a></li>
-        <li><a href="https://federalkey.org">Contact</a></li>
+  <aside class="crypto-bar" aria-label="Cryptocurrency prices in US dollars">
+    <div class="wrap quotes">
+      <span>BTC <b id="quote-btc">—</b></span>
+      <span>ETH <b id="quote-eth">—</b></span>
+      <span>XMR <b id="quote-xmr">—</b></span>
+      <small id="quote-status">Loading Kraken quotes…</small>
+    </div>
+  </aside>
+  <main class="wrap" id="overview">
+    <section id="catalog" aria-labelledby="services-title">
+      <h1 id="services-title">PKI audits and<br>architecture consulting<span class="point">.</span></h1>
+      <div class="listings" id="catalog-list"><p role="status">Loading services…</p></div>
+      <noscript>Enable JavaScript to load current prices and add a service to your cart.</noscript>
+    </section>
+    <section class="library" id="templates" aria-labelledby="templates-title">
+      <h2 id="templates-title">Report templates</h2>
+      <p>Choose a framework to download an editable Word template for your audit or architecture review.</p>
+      <ul class="downloads">
+        <li><a href="/market-reports/hipaa.docx" download>HIPAA and ePHI<span aria-hidden="true">↓</span></a></li>
+        <li><a href="/market-reports/fips.docx" download>FIPS 140-3<span aria-hidden="true">↓</span></a></li>
+        <li><a href="/market-reports/pci-dss.docx" download>PCI DSS<span aria-hidden="true">↓</span></a></li>
+        <li><a href="/market-reports/sox.docx" download>SOX<span aria-hidden="true">↓</span></a></li>
+        <li><a href="/market-reports/gdpr.docx" download>GDPR<span aria-hidden="true">↓</span></a></li>
+        <li><a href="/market-reports/glba.docx" download>GLBA<span aria-hidden="true">↓</span></a></li>
+        <li><a href="/market-reports/nerc-cip.docx" download>NERC CIP<span aria-hidden="true">↓</span></a></li>
+        <li><a href="/market-reports/nist.docx" download>NIST controls<span aria-hidden="true">↓</span></a></li>
+        <li><a href="/market-reports/iso-27001.docx" download>ISO/IEC 27000 and 27001<span aria-hidden="true">↓</span></a></li>
+        <li><a href="/market-reports/itar.docx" download>ITAR<span aria-hidden="true">↓</span></a></li>
+        <li><a href="/market-reports/ics-ot.docx" download>ICS and OT<span aria-hidden="true">↓</span></a></li>
+        <li><a href="/market-reports/cmmc.docx" download>CMMC<span aria-hidden="true">↓</span></a></li>
+        <li><a href="/market-reports/fedramp.docx" download>FedRAMP<span aria-hidden="true">↓</span></a></li>
       </ul>
-    </nav>
-    <main>
-      <section class="cart" id="cart">
-        <h3>Shopping cart</h3>
-        <p id="cart-lines">Your cart is empty.</p>
-        <p class="status" id="market-status"></p>
-        <button type="button" id="checkout" disabled>Check out with Stripe</button>
-      </section>
-      <section id="overview">
-        <div class="listings">
-          <article class="listing">
-            <h3>Developer Market Website</h3>
-            <p>Unique Market inspired dark layout.</p>
-          </article>
-          <article class="listing">
-            <h3>API Gateway</h3>
-            <p>Built for microservice architecture.</p>
-          </article>
-          <article class="listing">
-            <h3>System Monitoring Tools</h3>
-            <p>Custom scripts for log parsing, maintenance, and alerts.</p>
-          </article>
-          <article class="listing" id="federalkey">
-            <h3>Cyber-Security Architect</h3>
-            <p>Cloud, on-premise and hybrid solutions.</p>
-          </article>
-        </div>
-      </section>
-      <section id="catalog">
-        <h3>Public Key Infrastructure Market</h3>
-        <div class="listings" id="catalog-list"></div>
-      </section>
-    </main>
-  </div>
-  <script src="/market.js" defer></script>
+    </section>
+  </main>
+  <dialog id="cart" aria-labelledby="cart-title">
+    <div class="cart-head">
+      <h2 id="cart-title">Your cart</h2>
+      <form method="dialog"><button class="plain" aria-label="Close cart">Close</button></form>
+    </div>
+    <p id="cart-empty">Your cart is empty.</p>
+    <ul id="cart-lines"></ul>
+    <div class="subtotal" id="subtotal-row" hidden><span>Subtotal</span><strong id="subtotal"></strong></div>
+    <p id="market-status" role="status"></p>
+    <a class="action" id="sign-in" href="/?signin=market" hidden>Sign in to continue</a>
+    <button class="action" type="button" id="checkout" hidden>Check out with Stripe</button>
+    <button class="plain" type="button" id="retry-order" hidden>Check payment status</button>
+    <button class="plain" type="button" id="dismiss-order" hidden>Dismiss payment check</button>
+  </dialog>
+  <p class="sr-only" id="cart-update" role="status"></p>
 </body>
 </html>

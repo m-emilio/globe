@@ -1,184 +1,280 @@
-(function () {
-  const userNode = document.getElementById("market-user");
-  const cartLines = document.getElementById("cart-lines");
-  const statusNode = document.getElementById("market-status");
-  const checkoutButton = document.getElementById("checkout");
-  const catalogList = document.getElementById("catalog-list");
+(() => {
+  "use strict";
+  const byId = (id) => document.getElementById(id);
+  const dialog = byId("cart");
+  const openButton = byId("open-cart");
+  const checkout = byId("checkout");
+  const signIn = byId("sign-in");
+  const status = byId("market-status");
+  const catalogList = byId("catalog-list");
   const cartKey = "globe-market-cart";
+  const orderKey = "globe-market-pending-order";
+  const orderIdPattern = /^cs_(test_|live_)?[a-zA-Z0-9]{8,200}$/;
+  const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 0, maximumFractionDigits: 2 });
+  const money = (cents) => usd.format(cents / 100);
   let catalog = [];
+  let catalogState = "loading";
   let cart = [];
+  let signedIn = null;
+  let busy = false;
+  let checkingOrder = false;
+  let orderNeedsSignIn = false;
+  let pendingOrder = "";
+  const addButtons = new Map();
 
-  function money(cents) {
-    return (cents / 100).toLocaleString("en-US", { style: "currency", currency: "USD" });
+  function node(tag, text, className) {
+    const result = document.createElement(tag);
+    result.textContent = text;
+    if (className) result.className = className;
+    return result;
   }
 
-  function setStatus(text, kind) {
-    if (!statusNode) return;
-    statusNode.textContent = text;
-    statusNode.className = "status" + (kind ? " " + kind : "");
+  function stored(key) {
+    try { return sessionStorage.getItem(key); } catch { return null; }
   }
 
-  function readCart() {
+  function save(key, value) {
     try {
-      const parsed = JSON.parse(sessionStorage.getItem(cartKey) || "[]");
-      if (!Array.isArray(parsed)) return [];
-      return parsed.filter((id) => catalog.some((item) => item.id === id));
-    } catch (err) {
-      return [];
-    }
+      if (value === null) sessionStorage.removeItem(key);
+      else sessionStorage.setItem(key, value);
+    } catch { /* The cart remains usable in memory when storage is unavailable. */ }
   }
 
-  function writeCart() {
-    sessionStorage.setItem(cartKey, JSON.stringify(cart));
+  function openCart() {
+    if (!dialog.open) dialog.showModal();
+  }
+
+  function message(text, error = false) {
+    status.textContent = text;
+    status.classList.toggle("bad", error);
   }
 
   function paintCart() {
-    if (!cartLines || !checkoutButton) return;
-    if (!cart.length) {
-      cartLines.textContent = "Your cart is empty.";
-      checkoutButton.disabled = true;
-      return;
-    }
-    cartLines.replaceChildren();
-    cart.forEach((id) => {
-      const item = catalog.find((row) => row.id === id);
-      if (!item) return;
-      const line = document.createElement("div");
-      line.textContent = item.name + " — " + money(item.amountCents);
-      cartLines.append(line);
-    });
-    checkoutButton.disabled = false;
-  }
-
-  function paintCatalog() {
-    if (!catalogList) return;
-    catalogList.replaceChildren();
-    catalog.forEach((item) => {
-      const card = document.createElement("article");
-      card.className = "listing";
-      const title = document.createElement("h3");
-      title.textContent = item.name;
-      const copy = document.createElement("p");
-      copy.textContent = item.summary;
-      const price = document.createElement("p");
-      price.textContent = money(item.amountCents);
-      const button = document.createElement("button");
-      button.type = "button";
-      button.textContent = cart.indexOf(item.id) === -1 ? "Add to cart" : "In cart";
-      button.disabled = cart.indexOf(item.id) !== -1;
-      button.addEventListener("click", function () {
-        if (cart.indexOf(item.id) !== -1) return;
-        cart.push(item.id);
-        writeCart();
-        paintCatalog();
+    const lines = byId("cart-lines");
+    lines.replaceChildren();
+    const items = cart.map((id) => catalog.find((item) => item.id === id)).filter(Boolean);
+    byId("count").textContent = String(items.length);
+    byId("cart-empty").hidden = items.length > 0 || Boolean(pendingOrder);
+    byId("cart-empty").textContent = catalogState === "ready" ? "Your cart is empty." :
+      catalogState === "loading" ? "Loading your cart…" : "Reload services to view your saved cart.";
+    byId("subtotal-row").hidden = !items.length;
+    byId("subtotal").textContent = money(items.reduce((sum, item) => sum + item.amountCents, 0));
+    for (const item of items) {
+      const line = document.createElement("li");
+      const remove = node("button", "Remove", "remove");
+      remove.type = "button";
+      remove.disabled = busy || checkingOrder;
+      remove.setAttribute("aria-label", "Remove " + (item.title || item.name));
+      remove.addEventListener("click", () => {
+        cart = cart.filter((id) => id !== item.id);
+        save(cartKey, JSON.stringify(cart));
+        if (!pendingOrder) message("");
         paintCart();
+        byId("cart-update").textContent = (item.title || item.name) + " removed.";
+        (lines.querySelector("button") || dialog.querySelector("form button")).focus();
       });
-      card.append(title, copy, price, button);
-      catalogList.append(card);
-    });
-  }
-
-  function stripeUrl(value) {
-    let parsed;
-    try { parsed = new URL(value); } catch (err) { return null; }
-    const host = parsed.hostname.toLowerCase();
-    if (parsed.protocol !== "https:" || parsed.username || parsed.password) return null;
-    if (host !== "checkout.stripe.com" && host !== "buy.stripe.com") return null;
-    return parsed.toString();
-  }
-
-  async function loadSession() {
-    if (!userNode) return;
-    try {
-      const response = await fetch("/api/auth/me", { credentials: "same-origin", headers: { accept: "application/json" } });
-      const body = await response.json();
-      userNode.textContent = body && body.authenticated === true ? "Signed in" : "Guest — sign in on Globe to check out";
-    } catch (err) {
-      userNode.textContent = "Guest — sign in on Globe to check out";
+      line.append(node("strong", item.title || item.name), node("span", money(item.amountCents)), remove);
+      lines.append(line);
     }
+    for (const [id, button] of addButtons) {
+      const selected = cart.includes(id);
+      button.textContent = selected ? "View in cart" : "Add to cart";
+      button.classList.toggle("in-cart", selected);
+    }
+    signIn.hidden = !orderNeedsSignIn && (!items.length || signedIn !== false || Boolean(pendingOrder));
+    checkout.hidden = !items.length || signedIn === false || Boolean(pendingOrder);
+    checkout.disabled = busy || signedIn === null;
+    checkout.textContent = busy ? "Opening Stripe…" : signedIn === null ? "Checking sign-in…" :
+      signedIn === "unavailable" ? "Retry sign-in check" : "Check out with Stripe";
+    byId("retry-order").hidden = !pendingOrder || orderNeedsSignIn || checkingOrder;
+    byId("dismiss-order").hidden = !pendingOrder || checkingOrder;
+  }
+
+  function serviceCard(item) {
+    const card = node("article", "", "listing");
+    const price = node("p", money(item.amountCents), "price");
+    price.append(node("small", "USD"));
+    const add = node("button", "Add to cart", "action");
+    add.type = "button";
+    addButtons.set(item.id, add);
+    add.addEventListener("click", () => {
+      if (cart.includes(item.id)) { openCart(); return; }
+      cart.push(item.id);
+      save(cartKey, JSON.stringify(cart));
+      if (!pendingOrder) message("");
+      paintCart();
+      byId("cart-update").textContent = (item.title || item.name) + " added to cart.";
+    });
+    const details = document.createElement("details");
+    const data = document.createElement("dl");
+    const timing = node("dd", "");
+    const contact = node("a", "Ask about availability and a delivery estimate");
+    contact.href = "mailto:emilio@federalkey.org?subject=" + encodeURIComponent((item.title || item.name) + " scope and turnaround");
+    timing.append(contact, " for your scope before booking.");
+    data.append(node("dt", "In scope"), node("dd", item.scope || item.summary));
+    if (item.deliverable) data.append(node("dt", "What you receive"), node("dd", item.deliverable));
+    data.append(node("dt", "Turnaround"), timing);
+    details.append(node("summary", "Scope and delivery"), data);
+    const actions = node("div", "", "service-actions");
+    actions.append(add);
+    if (item.id === "auditing") {
+      const samples = node("a", "View report templates");
+      samples.href = "#templates";
+      actions.append(samples);
+    }
+    card.append(node("h2", item.title || item.name), node("p", item.audience || item.summary, "audience"), price, actions, details);
+    return card;
   }
 
   async function loadCatalog() {
-    const response = await fetch("/api/billing/market-catalog", { headers: { accept: "application/json" } });
-    const body = await response.json();
-    if (!response.ok || !body || !Array.isArray(body.items)) throw new Error("catalog");
-    catalog = body.items.filter((item) => item && typeof item.id === "string" && typeof item.name === "string" && typeof item.summary === "string" && typeof item.amountCents === "number");
-    cart = readCart();
-    paintCatalog();
+    try {
+      const response = await fetch("/api/billing/market-catalog", { headers: { accept: "application/json" } });
+      if (!response.ok) throw new Error();
+      const { items } = await response.json();
+      if (!Array.isArray(items)) throw new Error();
+      catalog = items.filter((item) => item && typeof item.id === "string" && typeof item.name === "string" &&
+        typeof item.summary === "string" && Number.isSafeInteger(item.amountCents) && item.amountCents > 0);
+      if (!catalog.length) throw new Error();
+      catalogState = "ready";
+      let saved;
+      try { saved = JSON.parse(stored(cartKey) || "[]"); } catch { saved = []; }
+      cart = Array.isArray(saved) ? [...new Set(saved)].filter((id) => catalog.some((item) => item.id === id)) : [];
+      addButtons.clear();
+      catalogList.replaceChildren(...catalog.map(serviceCard));
+      paintCart();
+      return true;
+    } catch {
+      catalogState = "unavailable";
+      paintCart();
+      const retry = node("button", "Reload services", "plain");
+      retry.addEventListener("click", () => location.reload());
+      catalogList.replaceChildren(node("p", "Service prices are temporarily unavailable."), retry);
+      return false;
+    }
+  }
+
+  async function loadSession() {
+    signedIn = null;
+    paintCart();
+    try {
+      const response = await fetch("/api/auth/me", { credentials: "same-origin", cache: "no-store" });
+      if (!response.ok && response.status !== 401) throw new Error();
+      signedIn = response.ok && (await response.json()).authenticated === true;
+    } catch {
+      signedIn = "unavailable";
+    }
     paintCart();
   }
 
-  async function showReturn() {
-    const params = new URLSearchParams(location.search);
-    const checkout = params.get("checkout");
-    if (checkout === "cancel") {
-      setStatus("Checkout canceled. The cart is still here.", "");
-      history.replaceState(null, "", "/market");
-      return;
-    }
-    if (checkout !== "success") return;
-    const sessionId = params.get("session_id") || "";
-    history.replaceState(null, "", "/market");
-    if (!/^cs_(test_|live_)?[a-zA-Z0-9]{8,200}$/.test(sessionId)) {
-      setStatus("Stripe did not return a checkout session.", "bad");
-      return;
-    }
-    const response = await fetch("/api/billing/market-order?session_id=" + encodeURIComponent(sessionId), {
-      credentials: "same-origin",
-      headers: { accept: "application/json" },
-    });
-    const body = await response.json().catch(function () { return {}; });
-    if (response.status === 401) {
-      setStatus("Sign in with the same Globe account that started checkout.", "bad");
-      return;
-    }
-    if (!response.ok || !body || body.paid !== true) {
-      setStatus("Payment is not recorded yet. Refresh this page in a moment.", "bad");
-      return;
-    }
-    const names = Array.isArray(body.names) ? body.names.filter((name) => typeof name === "string") : [];
-    const amount = typeof body.amountTotal === "number" ? money(body.amountTotal) : "";
-    setStatus("Paid " + amount + (names.length ? " for " + names.join(", ") : "") + ".", "ok");
-    cart = [];
-    writeCart();
-    paintCatalog();
-    paintCart();
+  function stripeUrl(value) {
+    try {
+      const url = new URL(value);
+      return url.protocol === "https:" && !url.username && !url.password && !url.port &&
+        ["checkout.stripe.com", "buy.stripe.com"].includes(url.hostname) ? url.href : null;
+    } catch { return null; }
   }
 
-  if (checkoutButton) {
-    checkoutButton.addEventListener("click", async function () {
-      setStatus("", "");
-      checkoutButton.disabled = true;
-      try {
-        const response = await fetch("/api/billing/market-checkout", {
-          method: "POST",
-          credentials: "same-origin",
-          headers: { "content-type": "application/json", accept: "application/json" },
-          body: JSON.stringify({ items: cart }),
-        });
-        const body = await response.json().catch(function () { return {}; });
-        if (response.status === 401) {
-          setStatus("Sign in on Globe, then return here to check out.", "bad");
-          checkoutButton.disabled = false;
-          return;
-        }
-        const next = body && typeof body.url === "string" ? stripeUrl(body.url) : null;
-        if (!response.ok || !next) {
-          setStatus("Stripe checkout did not open.", "bad");
-          checkoutButton.disabled = false;
-          return;
-        }
-        setStatus("Redirecting to Stripe Checkout…", "");
-        window.location.href = next;
-      } catch (err) {
-        setStatus("Stripe checkout did not open.", "bad");
-        checkoutButton.disabled = false;
+  checkout.addEventListener("click", async () => {
+    if (!cart.length || busy || pendingOrder) return;
+    if (signedIn === "unavailable") {
+      await loadSession();
+      message(signedIn === "unavailable" ? "Globe could not check your session. Try again." : "");
+      return;
+    }
+    busy = true;
+    message("");
+    paintCart();
+    try {
+      const response = await fetch("/api/billing/market-checkout", {
+        method: "POST", credentials: "same-origin",
+        headers: { accept: "application/json", "content-type": "application/json" },
+        body: JSON.stringify({ items: cart }),
+      });
+      if (response.status === 401) {
+        signedIn = false;
+        message("Sign in to continue with your saved cart.");
+        return;
       }
-    });
+      const body = await response.json();
+      const url = stripeUrl(body?.url);
+      if (!response.ok || !url) throw new Error();
+      location.assign(url);
+    } catch {
+      message("Stripe checkout could not open. Your selections are saved. Try again.", true);
+    } finally { busy = false; paintCart(); }
+  });
+
+  async function confirmOrder() {
+    if (!pendingOrder || checkingOrder) return;
+    checkingOrder = true;
+    message("Checking your payment…");
+    paintCart();
+    try {
+      const response = await fetch("/api/billing/market-order?session_id=" + encodeURIComponent(pendingOrder), {
+        credentials: "same-origin", cache: "no-store",
+      });
+      if (response.status === 401) {
+        signedIn = false;
+        orderNeedsSignIn = true;
+        message("Sign in with the Globe account that started checkout.");
+        return;
+      }
+      if (response.status === 403 || response.status === 400) {
+        pendingOrder = "";
+        save(orderKey, null);
+        history.replaceState(null, "", "/market#cart");
+        message(response.status === 403 ? "This order belongs to a different Globe account. Open the original return link with that account." :
+          "This checkout reference could not be verified.", true);
+        return;
+      }
+      const order = await response.json();
+      if (!response.ok || order.paid !== true) throw new Error();
+      const names = Array.isArray(order.names) ? order.names.filter((name) => typeof name === "string") : [];
+      const amount = Number.isSafeInteger(order.amountTotal) ? " " + money(order.amountTotal) : "";
+      message("Payment confirmed" + amount + (names.length ? " for " + names.join(", ") : "") + ".");
+      if (Array.isArray(order.skus)) cart = cart.filter((id) => !order.skus.includes(id));
+      save(cartKey, JSON.stringify(cart));
+      pendingOrder = "";
+      orderNeedsSignIn = false;
+      save(orderKey, null);
+      history.replaceState(null, "", "/market#cart");
+    } catch {
+      message("Payment confirmation is pending. Check again before starting another checkout.", true);
+    } finally { checkingOrder = false; paintCart(); }
   }
 
-  loadSession();
-  loadCatalog().then(showReturn).catch(function () {
-    setStatus("The price list did not load.", "bad");
+  openButton.addEventListener("click", openCart);
+  dialog.addEventListener("close", () => {
+    if (location.hash === "#cart") history.replaceState(null, "", location.pathname + location.search);
+    openButton.focus();
   });
+  byId("retry-order").addEventListener("click", confirmOrder);
+  byId("dismiss-order").addEventListener("click", () => {
+    pendingOrder = "";
+    orderNeedsSignIn = false;
+    save(orderKey, null);
+    history.replaceState(null, "", "/market#cart");
+    message("Payment status is unconfirmed. Check your receipt before starting another checkout.");
+    paintCart();
+  });
+  async function start() {
+    const params = new URLSearchParams(location.search);
+    const outcome = params.get("checkout");
+    const savedOrder = stored(orderKey);
+    const id = outcome === "success" ? params.get("session_id") : savedOrder;
+    if (id && orderIdPattern.test(id)) {
+      pendingOrder = id;
+      save(orderKey, id);
+    }
+    if (outcome || location.hash === "#cart" || pendingOrder) openCart();
+    if (outcome === "cancel") {
+      message("Checkout canceled. Your selections are saved.");
+      history.replaceState(null, "", "/market#cart");
+    } else if (outcome === "success" && !pendingOrder) {
+      message("The checkout return is missing a valid session.", true);
+    }
+    const [ready] = await Promise.all([loadCatalog(), loadSession()]);
+    if (ready && pendingOrder) await confirmOrder();
+  }
+  start();
 })();
