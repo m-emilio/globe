@@ -63,6 +63,7 @@ import {
   getPaymentStatus,
   handleStripeWebhook,
 } from "./billing";
+import { getMarketQuotes } from "./marketQuotes";
 import {
   getUnodcHotspotsPreview,
   UNODC_EDGE_CACHE_VERSION,
@@ -5006,6 +5007,12 @@ const worker = {
         request,
         withSecurityHeaders(new Response(asset.body, { status: asset.status, headers }), request),
       );
+    }
+
+    if (url.pathname === "/api/market/quotes") {
+      if (!isReadApiMethod(request)) return methodNotAllowedResponse();
+      const canonical = new Request(new URL(url.pathname, url.origin), { method: request.method });
+      return withSecurityHeaders(await withPublicEdgeCache(canonical, ctx, getMarketQuotes), request);
     }
 
     if (url.pathname === "/api/billing/market-catalog") {

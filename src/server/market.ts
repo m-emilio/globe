@@ -2,13 +2,21 @@
 export const MARKET_ITEMS = {
   auditing: {
     name: "Auditing",
+    title: "PKI Audit",
     summary: "Dev/Test PKI auditing for internal and external environments.",
+    audience: "Review an existing certificate infrastructure in development or test.",
+    scope: "Certificate issuance, renewal and trust boundaries across the agreed internal or external environments.",
+    deliverable: "A record of the evidence reviewed, findings and recommended actions using the selected report template.",
     amountCents: 250_000,
   },
   consulting: {
     name: "Consulting",
+    title: "PKI Consulting",
     summary:
       "Advisory on cryptographic protocols, smart cards, end user devices, back-end servers, and HSMs.",
+    audience: "Plan how devices, applications and key custodians will establish trust.",
+    scope: "Architecture choices for cryptographic protocols, smart cards, endpoint devices, servers and hardware security modules.",
+    deliverable: "A decision record covering the design options, tradeoffs and next steps for the agreed question.",
     amountCents: 320_000,
   },
 } as const;
@@ -60,12 +68,7 @@ export function marketOrigin(request: Request): string | null {
 export function marketCatalog() {
   return SKUS.map((id) => {
     const item = MARKET_ITEMS[id];
-    return {
-      id,
-      name: item.name,
-      summary: item.summary,
-      amountCents: item.amountCents,
-    };
+    return { id, ...item };
   });
 }
 
