@@ -60,9 +60,11 @@ import {
   claimPaidCheckoutSessions,
   grantPaidToUser,
   readUserEntitlement,
+  saveReportsSubscriptionPrice,
   settleMarketCheckout,
   type BillingEnv,
 } from "./billing";
+import { resolveReportsPriceId } from "./marketSubscription";
 import {
   adminReadHardware,
   adminReadReports,
@@ -1500,6 +1502,59 @@ export function adminRevokeMarketReports(
   return adminSetMarketReports(request, env, false, applySecurityHeaders);
 }
 
+/** Read or save the report-subscription Price id. Never returns Stripe secrets. */
+export async function adminReportsPrice(
+  request: Request,
+  env: AdminEnv,
+  applySecurityHeaders?: SecurityHeadersFn,
+): Promise<Response> {
+  const write = request.method === "POST";
+  const gate = await (write ? requireAdminMutation : requireAdminSession)(request, env, applySecurityHeaders);
+  if (!gate.ok) return gate.response;
+  const send = (data: unknown, status = 200) => json(data, { status }, applySecurityHeaders);
+  if (!write) {
+    const resolved = await resolveReportsPriceId(env);
+    return send({
+      priceId: resolved.adminPriceId,
+      activePriceId: resolved.priceId,
+      source: resolved.source,
+      stripeReady: Boolean(env.STRIPE_SECRET_KEY?.trim()),
+    });
+  }
+  let body: { priceId?: unknown } = {};
+  try {
+    body = (await readJsonBody(request, 2048)) as typeof body;
+  } catch (error) {
+    if (error instanceof BodyLimitError) return bodyTooLargeResponse(applySecurityHeaders);
+    return send({ error: "invalid_payload" }, 400);
+  }
+  const raw = typeof body.priceId === "string" ? body.priceId.trim() : "";
+  if (body.priceId != null && typeof body.priceId !== "string") return send({ error: "invalid_price" }, 400);
+  const result = await saveReportsSubscriptionPrice(env, raw || null);
+  if (!result.ok) return send({ error: result.error, message: result.message }, result.status);
+  await writeAudit(env, {
+    at: new Date().toISOString(),
+    adminUserId: gate.user.id,
+    adminFingerprint: gate.user.fingerprint,
+    action: "set_market_reports_price",
+    detail: raw ? "set" : "clear",
+    ip: clientIp(request),
+    ok: true,
+  });
+  const resolved = await resolveReportsPriceId(env);
+  return send({
+    ok: true,
+    verified: result.verified,
+    priceId: resolved.adminPriceId,
+    activePriceId: resolved.priceId,
+    source: resolved.source,
+    stripeReady: Boolean(env.STRIPE_SECRET_KEY?.trim()),
+    message: raw
+      ? (result.verified ? "Recurring Price id saved and checked with Stripe." : "Price id saved. Stripe was not asked to confirm it.")
+      : "Saved Price id cleared. Checkout uses the Worker secret if one is set.",
+  });
+}
+
 export async function adminStatus(
   request: Request,
   env: AdminEnv,
@@ -1536,6 +1591,7 @@ export async function adminStatus(
           "revoke_market_reports",
           "edit_market_catalog",
           "edit_market_reports",
+          "set_market_reports_price",
           "claim_session",
           "delete_user",
         ],

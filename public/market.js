@@ -572,6 +572,136 @@
     message("Payment status is unconfirmed. Check your receipt before starting another checkout.");
     paintCart();
   });
+  const carousel = setupCarousel();
+
+  function setupCarousel() {
+    const root = byId("market-carousel");
+    const viewport = byId("carousel-viewport");
+    const track = byId("carousel-track");
+    const dotList = byId("carousel-dots");
+    const status = byId("carousel-status");
+    const slides = [...root.querySelectorAll(".slide")];
+    const labels = {
+      catalog: "Auditing",
+      practice: "Practice",
+      templates: "Templates",
+      "executive-reports": "Reports",
+      hardware: "Hardware",
+      orders: "Orders",
+    };
+    if (!slides.length) return { sync() {} };
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    let index = 0;
+    let timer = 0;
+    let hover = false;
+    let focusInside = false;
+    let swiped = false;
+    document.body.classList.add("carousel-ready");
+    slides.forEach((slide, i) => {
+      const tab = document.createElement("button");
+      tab.type = "button";
+      tab.className = "carousel-dot";
+      tab.id = "carousel-tab-" + slide.id;
+      tab.setAttribute("role", "tab");
+      tab.setAttribute("aria-controls", slide.id);
+      tab.textContent = labels[slide.id] || "Section";
+      tab.addEventListener("click", () => show(i, true));
+      dotList.append(tab);
+      slide.setAttribute("role", "tabpanel");
+      slide.setAttribute("aria-labelledby", tab.id);
+    });
+    function held() {
+      return hover || focusInside || dialog.open;
+    }
+    function arm() {
+      window.clearInterval(timer);
+      timer = 0;
+      if (reduce || held()) return;
+      timer = window.setInterval(() => show(index + 1, false), 8000);
+    }
+    function show(next, user) {
+      index = (next + slides.length) % slides.length;
+      track.style.transform = "translateX(" + (-index * 100) + "%)";
+      slides.forEach((slide, i) => {
+        const on = i === index;
+        slide.inert = !on;
+        slide.setAttribute("aria-hidden", on ? "false" : "true");
+        const tab = dotList.children[i];
+        tab.setAttribute("aria-selected", on ? "true" : "false");
+        tab.tabIndex = on ? 0 : -1;
+      });
+      const slide = slides[index];
+      if (user) slide.scrollTop = 0;
+      if (user && slide.id && location.hash !== "#" + slide.id) {
+        history.replaceState(null, "", location.pathname + location.search + "#" + slide.id);
+        status.textContent = (labels[slide.id] || "Section") + ".";
+      }
+      arm();
+    }
+    function sync() {
+      const id = location.hash.replace(/^#/, "");
+      const found = slides.findIndex((slide) => slide.id === id);
+      if (found >= 0) show(found, false);
+    }
+    byId("carousel-prev").addEventListener("click", () => show(index - 1, true));
+    byId("carousel-next").addEventListener("click", () => show(index + 1, true));
+    root.addEventListener("mouseenter", () => { hover = true; arm(); });
+    root.addEventListener("mouseleave", () => { hover = false; arm(); });
+    root.addEventListener("focusin", () => { focusInside = true; arm(); });
+    root.addEventListener("focusout", (event) => {
+      if (!root.contains(event.relatedTarget)) {
+        focusInside = false;
+        arm();
+      }
+    });
+    root.addEventListener("keydown", (event) => {
+      const tag = event.target && event.target.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || event.target.isContentEditable) return;
+      if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+      event.preventDefault();
+      show(index + (event.key === "ArrowRight" ? 1 : -1), true);
+    });
+    let startX = 0;
+    let startY = 0;
+    let tracking = false;
+    viewport.addEventListener("pointerdown", (event) => {
+      if (event.pointerType === "mouse" && event.button !== 0) return;
+      tracking = true;
+      startX = event.clientX;
+      startY = event.clientY;
+    });
+    window.addEventListener("pointerup", (event) => {
+      if (!tracking) return;
+      tracking = false;
+      const dx = event.clientX - startX;
+      const dy = event.clientY - startY;
+      if (Math.abs(dx) < 56 || Math.abs(dx) < Math.abs(dy) * 1.2) return;
+      swiped = true;
+      show(index + (dx < 0 ? 1 : -1), true);
+    });
+    window.addEventListener("pointercancel", () => { tracking = false; });
+    document.addEventListener("click", (event) => {
+      if (swiped) {
+        swiped = false;
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+      const link = event.target.closest && event.target.closest("a[href^='#']");
+      if (!link) return;
+      const found = slides.findIndex((slide) => slide.id === link.getAttribute("href").slice(1));
+      if (found < 0) return;
+      event.preventDefault();
+      show(found, true);
+    }, true);
+    window.addEventListener("hashchange", sync);
+    const watchDialog = new MutationObserver(() => arm());
+    watchDialog.observe(dialog, { attributes: true, attributeFilter: ["open"] });
+    const found = slides.findIndex((slide) => slide.id === location.hash.replace(/^#/, ""));
+    show(found >= 0 ? found : 0, false);
+    return { sync };
+  }
+
   async function start() {
     const params = new URLSearchParams(location.search);
     const outcome = params.get("checkout");
@@ -608,6 +738,7 @@
       history.replaceState(null, "", "/market#executive-reports");
     }
     if (ready && pendingOrder) await confirmOrder();
+    carousel.sync();
   }
   start();
 })();

@@ -24,7 +24,8 @@ import {
 } from "./market";
 import { PRODUCT_ID } from "./marketCatalog";
 import { adjustHardwareStock, getActiveHardwareProduct } from "./marketDesk";
-import { grantMarketReportsFromCheckout, revokeMarketReportsForStripeCustomer } from "./marketSubscription";
+import { grantMarketReportsFromCheckout, resolveReportsPriceId, revokeMarketReportsForStripeCustomer, writeReportsPriceId } from "./marketSubscription";
+import { isReportsPriceId } from "./marketCatalog";
 import {
   getSessionUser,
   getUserById,
@@ -1302,11 +1303,11 @@ export async function createMarketReportsCheckout(
     return json({ error: "already_subscribed", message: "This account already has report access." }, { status: 409 }, applySecurityHeaders);
   }
   const secret = env.STRIPE_SECRET_KEY?.trim();
-  const price = env.STRIPE_REPORTS_PRICE_ID?.trim() || "";
-  if (!secret || !env.BILLING_KV || !price.startsWith("price_")) {
+  const price = (await resolveReportsPriceId(env)).priceId || "";
+  if (!secret || !env.BILLING_KV || !isReportsPriceId(price)) {
     return json({
       error: "reports_price_not_configured",
-      message: "Card subscription is not open yet. An admin can grant access, or set STRIPE_REPORTS_PRICE_ID to a recurring Stripe Price.",
+      message: "Card subscription is not open yet. An admin can save a recurring Price id or grant access directly.",
     }, { status: 503 }, applySecurityHeaders);
   }
   try {
@@ -1358,6 +1359,46 @@ export async function claimMarketReportsCheckout(
   } catch {
     return json({ error: "claim_failed" }, { status: 502 }, applySecurityHeaders);
   }
+}
+
+/**
+ * Save or clear the admin Price id. A stored id overrides STRIPE_REPORTS_PRICE_ID.
+ * When STRIPE_SECRET_KEY is set, the Price must exist and be an active recurring price.
+ * The secret key itself is never read back to the client.
+ */
+export async function saveReportsSubscriptionPrice(
+  env: BillingEnv,
+  priceId: string | null,
+): Promise<{ ok: true; verified: boolean } | { ok: false; status: number; error: string; message: string }> {
+  if (!env.BILLING_KV) {
+    return { ok: false, status: 503, error: "kv_missing", message: "Billing storage is unavailable." };
+  }
+  if (!priceId) {
+    await writeReportsPriceId(env, null);
+    return { ok: true, verified: false };
+  }
+  if (!isReportsPriceId(priceId)) {
+    return { ok: false, status: 400, error: "invalid_price", message: "Enter a Stripe Price id that starts with price_." };
+  }
+  const secret = env.STRIPE_SECRET_KEY?.trim();
+  if (secret) {
+    try {
+      const stripe = createStripeClient(secret);
+      const price = await stripe.prices.retrieve(priceId);
+      if (!price.active || !price.recurring) {
+        return {
+          ok: false,
+          status: 400,
+          error: "price_not_recurring",
+          message: "That Price is not an active recurring Stripe price.",
+        };
+      }
+    } catch {
+      return { ok: false, status: 400, error: "price_not_found", message: "Stripe did not accept that Price id." };
+    }
+  }
+  await writeReportsPriceId(env, priceId);
+  return { ok: true, verified: Boolean(secret) };
 }
 
 // Re-export transit gate from auth (single source of truth)

@@ -66,6 +66,10 @@ const report = catalog.parseReportDraft({
 assert.equal(report.date, "2026-12-01");
 assert.equal(catalog.parseReportDraft({ ...report, url: "http://example.com/report" }), null);
 assert.equal(catalog.parseReportDraft({ ...report, date: "2026-02-31" }), null);
+assert.equal(catalog.isReportsPriceId("price_1AbcdEfghijk"), true);
+assert.equal(catalog.isReportsPriceId("price_short"), false);
+assert.equal(catalog.isReportsPriceId("sk_live_secret"), false);
+assert.equal(catalog.isReportsPriceId("price_has space"), false);
 
 const page = readFileSync("public/market.html", "utf8");
 const order = ["services-title", "practice-title", "templates-title", "executive-reports-title", "hardware-title", "orders-title"];
@@ -78,6 +82,9 @@ for (const id of order) {
 assert.match(page, /Identity and physical access/);
 assert.match(page, /market-reports\/fedramp\.docx/);
 assert.match(page, /id="cart"/);
+assert.match(page, /id="market-carousel"/);
+assert.match(page, /id="carousel-prev"/);
+assert.match(page, /id="carousel-next"/);
 assert.equal(page.includes("cursor.com"), false);
 
 console.log("Market desk checks passed");

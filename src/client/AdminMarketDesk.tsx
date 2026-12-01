@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { authFetch } from "./pgpAuth";
 import { adminElevationHeader } from "./adminElevation";
 
@@ -63,8 +63,23 @@ export function AdminMarketDesk({ elevated }: { elevated: boolean }) {
   const [draft, setDraft] = useState(emptyProduct);
   const [report, setReport] = useState({ id: "", date: "", title: "", summary: "", url: "" });
   const [account, setAccount] = useState("");
+  const [priceId, setPriceId] = useState("");
+  const [priceNote, setPriceNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+
+  useEffect(() => { void loadPrice(); }, []);
+
+  async function loadPrice() {
+    const response = await authFetch("/api/admin/market-reports-price", { cache: "no-store" });
+    if (!response.ok) return;
+    const body = await response.json();
+    setPriceId(typeof body.priceId === "string" ? body.priceId : "");
+    const active = typeof body.activePriceId === "string" ? body.activePriceId : "";
+    if (body.source === "admin") setPriceNote(body.stripeReady ? "Checkout uses this saved price. Stripe will confirm it on save." : "Checkout uses this saved price. The Stripe secret key is not set, so it is stored without a live check.");
+    else if (body.source === "env" && active) setPriceNote("Nothing is saved here. Checkout falls back to the Worker secret " + active + ".");
+    else setPriceNote("No Price id yet. Subscribe stays closed until you save one or set the Worker secret.");
+  }
 
   async function loadCatalog() {
     const [catalog, archive] = await Promise.all([
@@ -191,6 +206,26 @@ export function AdminMarketDesk({ elevated }: { elevated: boolean }) {
     } finally { setBusy(false); }
   }
 
+  async function savePrice(clear: boolean) {
+    setBusy(true);
+    setMessage("");
+    try {
+      const result = await authFetch("/api/admin/market-reports-price", {
+        method: "POST",
+        headers: { "content-type": "application/json", ...adminElevationHeader() },
+        body: JSON.stringify({ priceId: clear ? "" : priceId.trim() }),
+      });
+      const payload = await result.json().catch(() => ({}));
+      if (result.status === 403) setMessage("Unlock admin privileges with your device key, then save again.");
+      else if (result.ok) {
+        setMessage(payload.message || "Price id saved.");
+        await loadPrice();
+      } else setMessage(payload.message || "The Price id could not be saved.");
+    } catch {
+      setMessage("The Price id could not be saved.");
+    } finally { setBusy(false); }
+  }
+
   async function setAccess(grant: boolean) {
     setBusy(true);
     setMessage("");
@@ -218,14 +253,24 @@ export function AdminMarketDesk({ elevated }: { elevated: boolean }) {
       <h2 id="admin-market-desk-title" className="auth-section-title">Market catalog</h2>
       <p className="auth-modal-copy">
         Add hardware and services, and publish executive-summary report links.
-        Quote-only listings have no price. Card subscriptions need the STRIPE_REPORTS_PRICE_ID secret;
-        until then, grant report access here.
+        Quote-only listings have no price. The report subscription uses a recurring Stripe Price id saved below.
+        The Stripe secret key and webhook secret stay in Wrangler and are not shown here.
       </p>
       {!elevated && <p className="auth-modal-copy">Unlock privileges above before saving.</p>}
       <div className="auth-modal-actions">
         <button type="button" disabled={busy} onClick={() => void load()}>{products.length || reports.length ? "Refresh catalog" : "Load catalog"}</button>
       </div>
       <p className="auth-modal-copy" role="status">{busy ? "Working…" : message}</p>
+
+      <h3 className="auth-section-title" id="admin-reports-price-title">Stripe subscription price</h3>
+      <p className="auth-modal-copy" id="admin-reports-price-note">{priceNote || "Loading the saved Price id…"}</p>
+      <label htmlFor="admin-reports-price">Recurring Price id
+        <input id="admin-reports-price" value={priceId} placeholder="price_..." autoComplete="off" spellCheck={false} disabled={busy || !elevated} onChange={(event) => setPriceId(event.target.value)} />
+      </label>
+      <div className="auth-modal-actions auth-row">
+        <button type="button" disabled={busy || !elevated || !/^price_[A-Za-z0-9]{8,80}$/.test(priceId.trim())} onClick={() => void savePrice(false)}>Save Price id</button>
+        <button type="button" className="auth-switch" disabled={busy || !elevated || !priceId.trim()} onClick={() => void savePrice(true)}>Clear saved price</button>
+      </div>
 
       <h3 className="auth-section-title">Hardware and services</h3>
       <div className="admin-market-form">

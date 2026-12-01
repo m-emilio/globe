@@ -37,6 +37,13 @@ export type ExecReport = {
 export type ReportDocument = { revision: number; reports: ExecReport[] };
 export type HardwareDocument = { revision: number; products: HardwareProduct[] };
 
+/** Stripe Price id for the report subscription. Not a secret key. */
+export const REPORTS_PRICE_ID = /^price_[A-Za-z0-9]{8,80}$/;
+
+export function isReportsPriceId(value: string): boolean {
+  return REPORTS_PRICE_ID.test(value);
+}
+
 export const REPORT_ID = /^(?:seed-daily-hub|rpt_[a-f0-9]{32})$/;
 export const PRODUCT_ID = /^(?:seed-[a-z0-9-]{1,48}|hw_[a-f0-9]{32})$/;
 

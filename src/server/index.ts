@@ -35,6 +35,7 @@ import {
   adminMarketReports,
   adminGrantMarketReports,
   adminRevokeMarketReports,
+  adminReportsPrice,
   adminElevateChallenge,
   adminExportSecurityLog,
   adminGrantTransit,
@@ -4845,6 +4846,10 @@ const worker = {
         return methodNotAllowedResponse("GET, HEAD, POST, PUT, DELETE");
       }
       return withoutResponseBodyForHead(request, await adminMarketReports(request, env, applySecurityHeaders));
+    }
+    if (url.pathname === "/api/admin/market-reports-price") {
+      if (!isReadApiMethod(request) && request.method !== "POST") return methodNotAllowedResponse("GET, HEAD, POST");
+      return withoutResponseBodyForHead(request, await adminReportsPrice(request, env, applySecurityHeaders));
     }
     if (url.pathname === "/api/admin/grant-market-reports") {
       if (request.method !== "POST") return methodNotAllowedResponse("POST");

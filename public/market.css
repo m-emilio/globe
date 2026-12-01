@@ -116,3 +116,67 @@ dialog .action, #retry-order, #dismiss-order { width: 100%; margin-top: 14px; }
 }
 @media (max-width: 405px) { .brand span { display: none; } }
 @media (max-width: 350px) { .downloads { grid-template-columns: 1fr; } .quotes { font-size: .7rem; } }
+
+.carousel-bar { display: none; }
+.carousel-dots { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+.carousel-dots button {
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  border-radius: 999px;
+  min-height: 36px;
+  padding: 4px 10px;
+  font: 600 .72rem/1 var(--mono);
+}
+.carousel-dots button[aria-selected="true"] { background: var(--gold); border-color: var(--gold); color: #24180a; }
+body.carousel-ready {
+  height: 100dvh;
+  max-height: 100dvh;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+body.carousel-ready .top { min-height: 56px; }
+body.carousel-ready .stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  width: min(1120px, calc(100% - 32px));
+}
+body.carousel-ready .carousel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+body.carousel-ready .carousel-viewport { flex: 1; min-height: 0; min-width: 0; overflow: hidden; outline: none; }
+body.carousel-ready .carousel-track { display: flex; height: 100%; min-height: 0; transition: transform 480ms ease; }
+body.carousel-ready .slide {
+  flex: 0 0 100%;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  min-height: 0;
+  max-height: 100%;
+  overflow: auto;
+  margin: 0;
+  border: 0;
+  padding: 14px 2px 8px;
+  touch-action: pan-y;
+  overflow-wrap: anywhere;
+}
+body.carousel-ready .library { margin: 0; border-top: 0; padding-top: 0; }
+body.carousel-ready h1 { font-size: clamp(1.7rem, 3vw, 2.55rem); margin-bottom: 8px; }
+body.carousel-ready .intro { margin-bottom: 12px; }
+body.carousel-ready .listing { padding: 14px 16px; }
+body.carousel-ready .market-footer { padding-block: 10px 12px; }
+body.carousel-ready .carousel-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex: none;
+  padding-block: 8px 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  body.carousel-ready .carousel-track { transition: none; }
+}
+@media (max-width: 760px) {
+  body.carousel-ready .carousel-dots button { padding-inline: 8px; }
+  body.carousel-ready .stage { width: calc(100% - 20px); }
+}

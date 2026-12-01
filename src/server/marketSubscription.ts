@@ -16,6 +16,36 @@ import {
   setUserMarketReportAccess,
   type AuthEnv,
 } from "./auth";
+import { isReportsPriceId } from "./marketCatalog";
+
+const REPORTS_PRICE_KEY = "market:reports:stripe-price-id";
+
+export type ReportsPriceSource = "admin" | "env" | "none";
+
+/** Admin KV value wins. STRIPE_REPORTS_PRICE_ID is only the fallback. */
+export async function resolveReportsPriceId(
+  env: AuthEnv & { STRIPE_REPORTS_PRICE_ID?: string },
+): Promise<{ adminPriceId: string | null; priceId: string | null; source: ReportsPriceSource }> {
+  const fromEnv = env.STRIPE_REPORTS_PRICE_ID?.trim() || "";
+  const envPrice = isReportsPriceId(fromEnv) ? fromEnv : null;
+  let adminPriceId: string | null = null;
+  if (env.BILLING_KV) {
+    const stored = (await env.BILLING_KV.get(REPORTS_PRICE_KEY))?.trim() || "";
+    if (isReportsPriceId(stored)) adminPriceId = stored;
+  }
+  if (adminPriceId) return { adminPriceId, priceId: adminPriceId, source: "admin" };
+  if (envPrice) return { adminPriceId: null, priceId: envPrice, source: "env" };
+  return { adminPriceId: null, priceId: null, source: "none" };
+}
+
+export async function writeReportsPriceId(env: AuthEnv, priceId: string | null): Promise<void> {
+  if (!env.BILLING_KV) throw new Error("kv_missing");
+  if (!priceId) {
+    await env.BILLING_KV.delete(REPORTS_PRICE_KEY);
+    return;
+  }
+  await env.BILLING_KV.put(REPORTS_PRICE_KEY, priceId);
+}
 
 type CheckoutLike = {
   id?: string;
