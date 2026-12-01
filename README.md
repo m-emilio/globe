@@ -114,6 +114,29 @@ npx wrangler secret put STRIPE_WEBHOOK_SECRET
 npx wrangler secret put TRANSIT_PUBLICAPI_V4
 ```
 
+### Market report subscription and hardware
+
+`/market` keeps the auditing catalog, areas of practice, report templates, and order history. Two sections sit between the templates and Your orders:
+
+- **Market Executive Summary Reports** — nightly BTC, ETH, Zcash, MSTR (and MSTR derivatives) and MSTC ETF summary, published at 8:00 PM Eastern. Everyone sees the description. The latest report and the archive open only for an account with `marketReportAccess` or an admin. Links are `/market/executive-reports/:id`; the Worker checks the session and redirects. The destination URL is not included in the public JSON.
+- **Hardware** — smart cards, readers, drones, and services stored in `BILLING_KV`. Seed listings are placeholders with no price (“Contact for quote”). Admins add, edit, delete, or hide listings from Menu → Admin (`/?admin=market`).
+
+There was no subscription product before this. Access is a flag on the existing OpenPGP user in `BILLING_KV` (`marketReportAccess`, source `admin` or `stripe`). It does not turn on Transit.
+
+**Grant it by hand (works today):** Menu → Admin → unlock with the device key → Market catalog → Report subscription. Or `POST /api/admin/grant-market-reports` with `{ "userId" }` or `{ "fingerprint" }` and the `x-admin-elevation` header. The same admin gate as grant-transit applies: session, device-key elevation, and an allowlisted fingerprint.
+
+**Take card payments:** no new Worker binding. Create a Stripe Product with a recurring Price, then:
+
+```bash
+npx wrangler secret put STRIPE_REPORTS_PRICE_ID --name globe   # price_...
+npx wrangler secret put STRIPE_SECRET_KEY --name globe         # if not already set
+npx wrangler secret put STRIPE_WEBHOOK_SECRET --name globe     # if not already set
+```
+
+Point the existing webhook at `POST /api/billing/webhook` and include `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `customer.subscription.updated`, and `customer.subscription.deleted`. A paid Checkout with metadata `globe_product=market_reports` sets the flag. `canceled`, `unpaid`, `incomplete_expired`, or a deleted subscription clears a Stripe-sourced flag and leaves an admin grant in place. The Price should collect payment at checkout (a free trial does not grant access). Until `STRIPE_REPORTS_PRICE_ID` is set, Subscribe returns `reports_price_not_configured` and access is admin-granted only.
+
+Priced hardware uses the same Stripe Checkout as auditing (`globe_product=market_hardware`) and is recorded on the existing `MARKET_ORDERS` Durable Object. Quote-only listings create an inquiry on that object, shown under Your orders and in the admin order list. No migration tag and no new KV/D1/R2 binding: the inquiries table is created on the existing SQLite object the first time it runs, and catalogs live in `BILLING_KV` (`market:exec-reports:v1`, `market:hardware:v1`).
+
 ### Purple Team tools
 
 **Menu → Purple Team** opens Recon. Enter a public domain and choose **Run recon** to view DNS records, SPF and DMARC policies, and names, issuers, and validity dates from public Certificate Transparency records.

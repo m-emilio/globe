@@ -1,4 +1,5 @@
 import { AdminMarketOrders } from "./AdminMarketOrders";
+import { AdminMarketDesk } from "./AdminMarketDesk";
 import { marketSignInDestination } from "./marketNavigation";
 import React, { Suspense } from "react";
 import { createPortal } from "react-dom";
@@ -782,6 +783,7 @@ export function AppChunk0({ b, standaloneFeed }: { b: GlobeApi; standaloneFeed: 
                   </div>
                 )}
                 <AdminMarketOrders elevated={adminElevationValid()} />
+                <AdminMarketDesk elevated={adminElevationValid()} />
                 {adminElevationValid() && authUser && (
                   <div className="auth-modal-actions auth-row">
                     <button

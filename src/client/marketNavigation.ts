@@ -2,6 +2,8 @@ const destinations = {
   market: { section: "cart", label: "checkout" },
   "market-templates": { section: "templates", label: "the report templates" },
   "market-orders": { section: "orders", label: "your order history" },
+  "market-reports": { section: "executive-reports", label: "market executive summary reports" },
+  "market-hardware": { section: "hardware", label: "hardware and services" },
 } as const;
 
 export function marketSignInDestination() {

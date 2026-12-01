@@ -1,5 +1,5 @@
 import { isFulfillmentStatus } from "../marketOrders";
-import { marketOrders, marketSessionPattern } from "./marketOrderStore";
+import { inquiryIdPattern, marketOrders, marketSessionPattern } from "./marketOrderStore";
 import { parseReconAddress } from "../reconAddress";
 /**
  * Admin API — defense in depth (not “isAdmin flag on the client”).
@@ -51,6 +51,7 @@ import {
   rateLimitDurable,
   setUserTransitPaid,
   setUserUnlimitedKeys,
+  setUserMarketReportAccess,
   unlimitedKeySealMatches,
   type AuthEnv,
   type UserRecord,
@@ -62,6 +63,13 @@ import {
   settleMarketCheckout,
   type BillingEnv,
 } from "./billing";
+import {
+  adminReadHardware,
+  adminReadReports,
+  adminWriteHardware,
+  adminWriteReports,
+  type MarketDeskEnv,
+} from "./marketDesk";
 import {
   b64ToFixedBytes,
   decodeStoredPublicKey,
@@ -198,6 +206,8 @@ function publicUser(u: UserRecord) {
     transitOrigin: storedOrigin(Boolean(u.transitPaid), u.transitSource),
     unlimitedKeys,
     unlimitedKeyOrigin: storedOrigin(unlimitedKeys, u.unlimitedKeySource),
+    marketReportAccess: Boolean(u.marketReportAccess),
+    marketReportAccessOrigin: storedOrigin(Boolean(u.marketReportAccess), u.marketReportAccessSource),
     createdAt: u.createdAt,
   };
 }
@@ -1323,7 +1333,8 @@ export async function adminMarketOrders(
         return send({ error: "invalid_filter" }, 400);
       }
       const page = await ledger.list(null, after, status);
-      return send({ ...page, orders: page.orders.map(({ skus, ...order }) => order) });
+      const inquiries = await ledger.listInquiries(null, 40);
+      return send({ ...page, orders: page.orders.map(({ skus, ...order }) => order), inquiries });
     }
 
     let body: { sessionId?: unknown; revision?: unknown; status?: unknown } | undefined;
@@ -1333,18 +1344,160 @@ export async function adminMarketOrders(
       if (error instanceof BodyLimitError) return bodyTooLargeResponse(applySecurityHeaders);
       return send({ error: "invalid_payload" }, 400);
     }
-    if (typeof body?.sessionId !== "string" || !marketSessionPattern.test(body.sessionId) ||
+    if (typeof body?.sessionId !== "string" ||
+        (!marketSessionPattern.test(body.sessionId) && !inquiryIdPattern.test(body.sessionId)) ||
         typeof body.revision !== "number" || !Number.isSafeInteger(body.revision) || body.revision < 0 ||
         !isFulfillmentStatus(body.status)) {
       return send({ error: "invalid_order_update" }, 400);
     }
-    const outcome = await ledger.update(body.sessionId, body.revision, body.status, gate.user.id);
+    const outcome = inquiryIdPattern.test(body.sessionId)
+      ? await ledger.updateInquiry(body.sessionId, body.revision, body.status)
+      : await ledger.update(body.sessionId, body.revision, body.status, gate.user.id);
     if (outcome === "missing") return send({ error: "order_not_found" }, 404);
     if (outcome === "conflict") return send({ error: "order_changed", message: "This order changed. Reload it before saving again." }, 409);
     return send({ saved: true });
   } catch {
     return send({ error: "orders_unavailable" }, 503);
   }
+}
+
+async function adminCatalogGate(
+  request: Request,
+  env: AdminEnv,
+  applySecurityHeaders?: SecurityHeadersFn,
+) {
+  const write = request.method !== "GET" && request.method !== "HEAD";
+  return (write ? requireAdminMutation : requireAdminSession)(request, env, applySecurityHeaders);
+}
+
+export async function adminMarketCatalog(
+  request: Request,
+  env: AdminEnv & MarketDeskEnv,
+  applySecurityHeaders?: SecurityHeadersFn,
+): Promise<Response> {
+  const gate = await adminCatalogGate(request, env, applySecurityHeaders);
+  if (!gate.ok) return gate.response;
+  const send = (data: unknown, status = 200) => json(data, { status }, applySecurityHeaders);
+  try {
+    if (request.method === "GET" || request.method === "HEAD") {
+      return send(await adminReadHardware(env));
+    }
+    let body: unknown;
+    try { body = await readJsonBody(request, 16_384); }
+    catch (error) {
+      if (error instanceof BodyLimitError) return bodyTooLargeResponse(applySecurityHeaders);
+      return send({ error: "invalid_payload" }, 400);
+    }
+    const result = await adminWriteHardware(env, request.method, body);
+    if (result.ok) {
+      await writeAudit(env, {
+        at: new Date().toISOString(),
+        adminUserId: gate.user.id,
+        adminFingerprint: gate.user.fingerprint,
+        action: "edit_market_catalog",
+        detail: request.method.toLowerCase(),
+        ip: clientIp(request),
+        ok: true,
+      });
+    }
+    return send(result.body, result.status);
+  } catch {
+    return send({ error: "catalog_unavailable" }, 503);
+  }
+}
+
+export async function adminMarketReports(
+  request: Request,
+  env: AdminEnv & MarketDeskEnv,
+  applySecurityHeaders?: SecurityHeadersFn,
+): Promise<Response> {
+  const gate = await adminCatalogGate(request, env, applySecurityHeaders);
+  if (!gate.ok) return gate.response;
+  const send = (data: unknown, status = 200) => json(data, { status }, applySecurityHeaders);
+  try {
+    if (request.method === "GET" || request.method === "HEAD") {
+      return send(await adminReadReports(env));
+    }
+    let body: unknown;
+    try { body = await readJsonBody(request, 16_384); }
+    catch (error) {
+      if (error instanceof BodyLimitError) return bodyTooLargeResponse(applySecurityHeaders);
+      return send({ error: "invalid_payload" }, 400);
+    }
+    const result = await adminWriteReports(env, request.method, body);
+    if (result.ok) {
+      await writeAudit(env, {
+        at: new Date().toISOString(),
+        adminUserId: gate.user.id,
+        adminFingerprint: gate.user.fingerprint,
+        action: "edit_market_reports",
+        detail: request.method.toLowerCase(),
+        ip: clientIp(request),
+        ok: true,
+      });
+    }
+    return send(result.body, result.status);
+  } catch {
+    return send({ error: "catalog_unavailable" }, 503);
+  }
+}
+
+async function adminSetMarketReports(
+  request: Request,
+  env: AdminEnv,
+  active: boolean,
+  applySecurityHeaders?: SecurityHeadersFn,
+): Promise<Response> {
+  const gate = await requireAdminMutation(request, env, applySecurityHeaders);
+  if (!gate.ok) return gate.response;
+  let body: { userId?: string; fingerprint?: string; note?: string } = {};
+  try {
+    body = (await readJsonBody(request)) as typeof body;
+    assertNoPrivateKeyMaterial(body);
+  } catch (error) {
+    if (error instanceof BodyLimitError) return bodyTooLargeResponse(applySecurityHeaders);
+    body = {};
+  }
+  let user: UserRecord | null = null;
+  if (body.userId?.trim()) user = await getUserById(env, body.userId.trim());
+  if (!user && body.fingerprint?.trim()) user = await getUserByFingerprint(env, body.fingerprint.trim());
+  if (!user) {
+    return json({ error: "user_not_found", message: "Provide a valid userId or fingerprint." }, { status: 404 }, applySecurityHeaders);
+  }
+  const updated = await setUserMarketReportAccess(env, user.id, active, active ? "admin" : undefined);
+  if (!updated) return json({ error: "update_failed" }, { status: 500 }, applySecurityHeaders);
+  await writeAudit(env, {
+    at: new Date().toISOString(),
+    adminUserId: gate.user.id,
+    adminFingerprint: gate.user.fingerprint,
+    action: active ? "grant_market_reports" : "revoke_market_reports",
+    targetUserId: user.id,
+    targetFingerprint: user.fingerprint,
+    detail: body.note?.slice(0, 200) || (active ? "manual grant" : "manual revoke"),
+    ip: clientIp(request),
+    ok: true,
+  });
+  return json({
+    ok: true,
+    user: publicUser(updated),
+    message: active ? "Market report access granted." : "Market report access revoked.",
+  }, { status: 200 }, applySecurityHeaders);
+}
+
+export function adminGrantMarketReports(
+  request: Request,
+  env: AdminEnv,
+  applySecurityHeaders?: SecurityHeadersFn,
+) {
+  return adminSetMarketReports(request, env, true, applySecurityHeaders);
+}
+
+export function adminRevokeMarketReports(
+  request: Request,
+  env: AdminEnv,
+  applySecurityHeaders?: SecurityHeadersFn,
+) {
+  return adminSetMarketReports(request, env, false, applySecurityHeaders);
 }
 
 export async function adminStatus(
@@ -1379,6 +1532,10 @@ export async function adminStatus(
           "revoke_transit",
           "grant_unlimited_keys",
           "revoke_unlimited_keys",
+          "grant_market_reports",
+          "revoke_market_reports",
+          "edit_market_catalog",
+          "edit_market_reports",
           "claim_session",
           "delete_user",
         ],

@@ -31,6 +31,10 @@ import {
   adminDeleteUser,
   adminElevate,
   adminMarketOrders,
+  adminMarketCatalog,
+  adminMarketReports,
+  adminGrantMarketReports,
+  adminRevokeMarketReports,
   adminElevateChallenge,
   adminExportSecurityLog,
   adminGrantTransit,
@@ -56,6 +60,9 @@ import { CANARY_PATH, purpleTeamDirectory } from "./purpleTeamDirectory";
 import {
   claimCheckoutSession,
   createMarketCheckout,
+  createHardwareCheckout,
+  createMarketReportsCheckout,
+  claimMarketReportsCheckout,
   ensureBillingCatalog,
   getAccessStatus,
   getMarketCatalog,
@@ -67,6 +74,12 @@ import {
 } from "./billing";
 import { getMarketQuotes } from "./marketQuotes";
 import { marketReport } from "./marketReports";
+import {
+  executiveReportsResponse,
+  hardwareCatalogResponse,
+  hardwareQuoteResponse,
+  openExecutiveReport,
+} from "./marketDesk";
 import {
   getUnodcHotspotsPreview,
   UNODC_EDGE_CACHE_VERSION,
@@ -4821,6 +4834,26 @@ const worker = {
       if (request.method !== "GET" && request.method !== "POST") return methodNotAllowedResponse("GET, POST");
       return adminMarketOrders(request, env, applySecurityHeaders);
     }
+    if (url.pathname === "/api/admin/market-catalog") {
+      if (!isReadApiMethod(request) && request.method !== "POST" && request.method !== "PUT" && request.method !== "DELETE") {
+        return methodNotAllowedResponse("GET, HEAD, POST, PUT, DELETE");
+      }
+      return withoutResponseBodyForHead(request, await adminMarketCatalog(request, env, applySecurityHeaders));
+    }
+    if (url.pathname === "/api/admin/market-reports") {
+      if (!isReadApiMethod(request) && request.method !== "POST" && request.method !== "PUT" && request.method !== "DELETE") {
+        return methodNotAllowedResponse("GET, HEAD, POST, PUT, DELETE");
+      }
+      return withoutResponseBodyForHead(request, await adminMarketReports(request, env, applySecurityHeaders));
+    }
+    if (url.pathname === "/api/admin/grant-market-reports") {
+      if (request.method !== "POST") return methodNotAllowedResponse("POST");
+      return adminGrantMarketReports(request, env, applySecurityHeaders);
+    }
+    if (url.pathname === "/api/admin/revoke-market-reports") {
+      if (request.method !== "POST") return methodNotAllowedResponse("POST");
+      return adminRevokeMarketReports(request, env, applySecurityHeaders);
+    }
     if (url.pathname === "/api/admin/elevate-challenge") {
       if (request.method !== "POST") {
         return methodNotAllowedResponse();
@@ -5011,6 +5044,11 @@ const worker = {
       const headers = new Headers(asset.headers);
       headers.set("content-type", "text/html; charset=utf-8");
       headers.set("cache-control", "no-store");
+      // Product photos are admin-supplied https URLs. The rest of the site keeps img-src 'self'.
+      headers.set(
+        "content-security-policy",
+        CONTENT_SECURITY_POLICY.replace("img-src 'self' data: blob:", "img-src 'self' data: blob: https:"),
+      );
       return withoutResponseBodyForHead(
         request,
         withSecurityHeaders(new Response(asset.body, { status: asset.status, headers }), request),
@@ -5025,6 +5063,30 @@ const worker = {
     if (url.pathname === "/api/market/orders") {
       if (request.method !== "GET") return methodNotAllowedResponse("GET");
       return listCustomerMarketOrders(request, env, applySecurityHeaders);
+    }
+
+    if (url.pathname === "/api/market/executive-reports") {
+      if (!isReadApiMethod(request)) return methodNotAllowedResponse();
+      return withoutResponseBodyForHead(request, await executiveReportsResponse(request, env, applySecurityHeaders));
+    }
+
+    const executiveReport = /^\/market\/executive-reports\/[^/]+$/.test(url.pathname);
+    if (executiveReport) {
+      if (!isReadApiMethod(request)) return methodNotAllowedResponse();
+      return withoutResponseBodyForHead(
+        request,
+        withSecurityHeaders(await openExecutiveReport(request, env), request),
+      );
+    }
+
+    if (url.pathname === "/api/market/hardware") {
+      if (!isReadApiMethod(request)) return methodNotAllowedResponse();
+      return withoutResponseBodyForHead(request, await hardwareCatalogResponse(request, env, applySecurityHeaders));
+    }
+
+    if (url.pathname === "/api/market/hardware-quote") {
+      if (request.method !== "POST") return methodNotAllowedResponse("POST");
+      return hardwareQuoteResponse(request, env, applySecurityHeaders);
     }
 
     if (url.pathname === "/api/market/quotes") {
@@ -5044,6 +5106,21 @@ const worker = {
     if (url.pathname === "/api/billing/market-checkout") {
       if (request.method !== "POST") return methodNotAllowedResponse("POST");
       return createMarketCheckout(request, env, applySecurityHeaders);
+    }
+
+    if (url.pathname === "/api/billing/market-hardware-checkout") {
+      if (request.method !== "POST") return methodNotAllowedResponse("POST");
+      return createHardwareCheckout(request, env, applySecurityHeaders);
+    }
+
+    if (url.pathname === "/api/billing/market-reports-checkout") {
+      if (request.method !== "POST") return methodNotAllowedResponse("POST");
+      return createMarketReportsCheckout(request, env, applySecurityHeaders);
+    }
+
+    if (url.pathname === "/api/billing/market-reports-order") {
+      if (!isReadApiMethod(request)) return methodNotAllowedResponse();
+      return withoutResponseBodyForHead(request, await claimMarketReportsCheckout(request, env, applySecurityHeaders));
     }
 
     if (url.pathname === "/api/billing/market-order") {

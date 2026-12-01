@@ -4,7 +4,19 @@ import { authFetch } from "./pgpAuth";
 import { adminElevationHeader } from "./adminElevation";
 
 type AdminOrder = MarketOrder & { userId: string };
-type OrderPage = { orders: AdminOrder[]; next: string | null; importing: boolean };
+type Inquiry = {
+  id: string;
+  name: string;
+  category: string;
+  quoteOnly: boolean;
+  priceCents: number | null;
+  currency: string | null;
+  orderedAt: string;
+  fulfillment: FulfillmentStatus;
+  revision: number;
+  userId: string;
+};
+type OrderPage = { orders: AdminOrder[]; inquiries?: Inquiry[]; next: string | null; importing: boolean };
 type Change = { revision: number; changedAt: string; changedBy: string; previous: FulfillmentStatus; status: FulfillmentStatus };
 
 const statuses = Object.keys(fulfillmentLabels) as FulfillmentStatus[];
@@ -142,6 +154,28 @@ export function AdminMarketOrders({ elevated }: { elevated: boolean }) {
           </article>
         );
       })}
+      {page?.inquiries && page.inquiries.length > 0 && <>
+        <h3 className="auth-section-title">Quote and hardware requests</h3>
+        {page.inquiries.map((inquiry) => {
+          const nextStatus = changes[inquiry.id] ?? inquiry.fulfillment;
+          return (
+            <article className="admin-market-row" key={inquiry.id}>
+              <strong>{inquiry.name}</strong>
+              <p>{inquiry.category} · {inquiry.quoteOnly || inquiry.priceCents == null ? "Contact for quote" : new Intl.NumberFormat(undefined, { style: "currency", currency: inquiry.currency || "USD" }).format(inquiry.priceCents / 100)}</p>
+              <p>Account <code>{inquiry.userId}</code></p>
+              <div className="auth-modal-actions auth-row">
+                <label htmlFor={"inquiry-" + inquiry.id}>Fulfillment</label>
+                <select id={"inquiry-" + inquiry.id} value={nextStatus} disabled={busy || !elevated}
+                  onChange={(event) => setChanges({ ...changes, [inquiry.id]: event.target.value as FulfillmentStatus })}>
+                  {statuses.map((item) => <option key={item} value={item}>{fulfillmentLabels[item]}</option>)}
+                </select>
+                <button type="button" disabled={busy || !elevated || nextStatus === inquiry.fulfillment}
+                  onClick={() => void save({ sessionId: inquiry.id, revision: inquiry.revision, names: [inquiry.name] } as AdminOrder, nextStatus)}>Save status</button>
+              </div>
+            </article>
+          );
+        })}
+      </>}
       {page?.next && !page.importing && <div className="auth-modal-actions">
         <button type="button" disabled={busy} onClick={() => void load(status, page.next ?? undefined)}>Load more orders</button>
       </div>}

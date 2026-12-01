@@ -27,6 +27,12 @@ declare namespace Cloudflare {
 		STRIPE_WEBHOOK_SECRET?: string;
 		/** Optional Price id (unused when using Payment Link) */
 		STRIPE_PRICE_ID?: string;
+		/**
+		 * Recurring Stripe Price id for the market executive-summary subscription.
+		 * Worker secret only — never commit. Checkout stays closed until it is set.
+		 *   npx wrangler secret put STRIPE_REPORTS_PRICE_ID --name globe
+		 */
+		STRIPE_REPORTS_PRICE_ID?: string;
 		/** Optional publishable key */
 		STRIPE_PUBLISHABLE_KEY?: string;
 		/** Hosted Payment Link URL (buy.stripe.com/...) */
