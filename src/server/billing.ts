@@ -22,6 +22,10 @@ import {
   parseMarketSkus,
   type MarketSku,
 } from "./market";
+import { PRODUCT_ID } from "./marketCatalog";
+import { adjustHardwareStock, getActiveHardwareProduct } from "./marketDesk";
+import { grantMarketReportsFromCheckout, resolveReportsPriceId, revokeMarketReportsForStripeCustomer, writeReportsPriceId } from "./marketSubscription";
+import { isReportsPriceId } from "./marketCatalog";
 import {
   getSessionUser,
   getUserById,
@@ -50,6 +54,11 @@ export type BillingEnv = AuthEnv & MarketOrderBindings & {
   STRIPE_SECRET_KEY?: string;
   STRIPE_WEBHOOK_SECRET?: string;
   STRIPE_PRICE_ID?: string;
+  /**
+   * Recurring Stripe Price (price_...) for market executive-summary access.
+   * Worker secret. Checkout stays closed until this is set. See README.
+   */
+  STRIPE_REPORTS_PRICE_ID?: string;
   STRIPE_PAYMENT_LINK_URL?: string;
   STRIPE_PUBLISHABLE_KEY?: string;
   /** Minimum paid amount in cents (default 2000 = $20). */
@@ -755,6 +764,18 @@ export async function handleStripeWebhook(
         return json({ error: "order_recording_unavailable" }, { status: 503 }, applySecurityHeaders);
       }
     }
+    if (checkout.metadata?.globe_product === "market_hardware") {
+      try {
+        await recordPaidHardware(env, checkout);
+        return json({ received: true }, { status: 200 }, applySecurityHeaders);
+      } catch {
+        return json({ error: "order_recording_unavailable" }, { status: 503 }, applySecurityHeaders);
+      }
+    }
+    if (checkout.metadata?.globe_product === "market_reports") {
+      await grantMarketReportsFromCheckout(env, checkout);
+      return json({ received: true }, { status: 200 }, applySecurityHeaders);
+    }
     const userId =
       typeof checkout.client_reference_id === "string"
         ? checkout.client_reference_id.trim()
@@ -775,6 +796,23 @@ export async function handleStripeWebhook(
         currency: checkout.currency,
         source: "webhook",
       });
+    }
+  }
+
+  if (
+    event.type === "customer.subscription.deleted" ||
+    event.type === "customer.subscription.updated"
+  ) {
+    const subscription = event.data.object as Stripe.Subscription;
+    const ended = event.type === "customer.subscription.deleted" ||
+      subscription.status === "canceled" ||
+      subscription.status === "unpaid" ||
+      subscription.status === "incomplete_expired";
+    if (ended) {
+      const customerId = typeof subscription.customer === "string"
+        ? subscription.customer
+        : subscription.customer?.id;
+      if (customerId) await revokeMarketReportsForStripeCustomer(env, customerId);
     }
   }
 
@@ -942,9 +980,12 @@ export async function listCustomerMarketOrders(
   const after = new URL(request.url).searchParams.get("after");
   if (after && !CHECKOUT_SESSION_ID.test(after)) return json({ error: "invalid_cursor" }, { status: 400 }, applySecurityHeaders);
   try {
-    const { orders, next, importing } = await marketOrders(env).list(auth.user.id, after, null);
+    const ledger = marketOrders(env);
+    const { orders, next, importing } = await ledger.list(auth.user.id, after, null);
+    const inquiries = await ledger.listInquiries(auth.user.id, 40);
     return json({
       orders: orders.map(({ userId, skus, revision, ...order }) => order),
+      inquiries: inquiries.map(({ userId, stripeSessionId, ...inquiry }) => inquiry),
       next, importing,
     }, {}, applySecurityHeaders);
   } catch {
@@ -1152,6 +1193,212 @@ export async function getMarketOrder(
   } catch {
     return json({ error: "order_unavailable" }, { status: 502 }, applySecurityHeaders);
   }
+}
+
+async function recordPaidHardware(env: BillingEnv, checkout: Stripe.Checkout.Session) {
+  if (checkout.metadata?.globe_product !== "market_hardware" || checkout.payment_status !== "paid") return;
+  const userId = checkout.client_reference_id?.trim() || "";
+  if (!/^[a-f0-9]{16,64}$/i.test(userId) || !CHECKOUT_SESSION_ID.test(checkout.id)) return;
+  const productId = checkout.metadata.product_id || "";
+  const name = (checkout.metadata.product_name || "Hardware").slice(0, 120);
+  const category = (checkout.metadata.category || "Service").slice(0, 40);
+  const { created } = await marketOrders(env).createInquiry({
+    userId,
+    productId,
+    name,
+    category,
+    note: "",
+    quoteOnly: false,
+    priceCents: typeof checkout.amount_total === "number" ? checkout.amount_total : null,
+    currency: typeof checkout.currency === "string" && /^[a-z]{3}$/.test(checkout.currency) ? checkout.currency : null,
+    stripeSessionId: checkout.id,
+  });
+  if (created) {
+    try { await adjustHardwareStock(env, productId, -1); } catch { /* The paid record stands if stock cannot move. */ }
+  }
+}
+
+function hardwareProductId(input: unknown): string | null {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+  const id = (input as { productId?: unknown }).productId;
+  return typeof id === "string" && PRODUCT_ID.test(id) ? id : null;
+}
+
+export async function createHardwareCheckout(
+  request: Request,
+  env: BillingEnv,
+  applySecurityHeaders?: SecurityHeadersFn,
+): Promise<Response> {
+  const limited = await rateLimitDurable(env, `billing:hardware-checkout:${clientIp(request)}`, 10, 60_000, applySecurityHeaders);
+  if (limited) return limited;
+  const origin = marketOrigin(request);
+  if (!origin) return json({ error: "origin_rejected", message: "Checkout is only available on Globe." }, { status: 403 }, applySecurityHeaders);
+  const session = await getSessionUser(request, env);
+  if (!session) return json({ error: "login_required", message: "Log in before starting checkout." }, { status: 401 }, applySecurityHeaders);
+  const secret = env.STRIPE_SECRET_KEY?.trim();
+  if (!secret || !env.BILLING_KV || !env.MARKET_ORDERS) {
+    return json({ error: "stripe_not_configured", message: "Stripe is not configured. Request a quote instead." }, { status: 503 }, applySecurityHeaders);
+  }
+  let productId: string | null = null;
+  try { productId = hardwareProductId(await readJsonBody(request, 2_048)); }
+  catch (error) {
+    if (error instanceof BodyLimitError) return bodyTooLargeResponse(applySecurityHeaders);
+    productId = null;
+  }
+  if (!productId) return json({ error: "product_required" }, { status: 400 }, applySecurityHeaders);
+  let product;
+  try { product = await getActiveHardwareProduct(env, productId); }
+  catch { return json({ error: "catalog_unavailable" }, { status: 503 }, applySecurityHeaders); }
+  if (!product) return json({ error: "product_not_found" }, { status: 404 }, applySecurityHeaders);
+  if (product.quoteOnly || product.priceCents == null) {
+    return json({ error: "quote_only", message: "This listing is contact for quote." }, { status: 409 }, applySecurityHeaders);
+  }
+  if (product.availability === "unavailable" || product.stock === 0) {
+    return json({ error: "unavailable", message: "This listing is not available." }, { status: 409 }, applySecurityHeaders);
+  }
+  try {
+    const stripe = createStripeClient(secret);
+    const checkout = await stripe.checkout.sessions.create({
+      mode: "payment",
+      client_reference_id: session.user.id,
+      success_url: `${origin}/market?checkout=success&session_id={CHECKOUT_SESSION_ID}#hardware`,
+      cancel_url: `${origin}/market?checkout=cancel#hardware`,
+      metadata: {
+        globe_product: "market_hardware",
+        product_id: product.id,
+        product_name: product.name.slice(0, 200),
+        category: product.category,
+      },
+      line_items: [{
+        quantity: 1,
+        price_data: {
+          currency: "usd",
+          unit_amount: product.priceCents,
+          product_data: { name: product.name.slice(0, 120) },
+        },
+      }],
+      integration_identifier: integrationIdentifier(),
+    });
+    if (!checkout.url || !isAllowedStripePaymentUrl(checkout.url)) {
+      return json({ error: "checkout_unavailable", message: "Stripe did not return a checkout URL." }, { status: 502 }, applySecurityHeaders);
+    }
+    return json({ url: checkout.url }, { status: 200 }, applySecurityHeaders);
+  } catch {
+    return json({ error: "checkout_failed", message: "Stripe checkout did not open." }, { status: 502 }, applySecurityHeaders);
+  }
+}
+
+export async function createMarketReportsCheckout(
+  request: Request,
+  env: BillingEnv,
+  applySecurityHeaders?: SecurityHeadersFn,
+): Promise<Response> {
+  const limited = await rateLimitDurable(env, `billing:reports-checkout:${clientIp(request)}`, 10, 60_000, applySecurityHeaders);
+  if (limited) return limited;
+  const origin = marketOrigin(request);
+  if (!origin) return json({ error: "origin_rejected", message: "Checkout is only available on Globe." }, { status: 403 }, applySecurityHeaders);
+  const session = await getSessionUser(request, env);
+  if (!session) return json({ error: "login_required", message: "Log in before subscribing." }, { status: 401 }, applySecurityHeaders);
+  if (session.user.marketReportAccess) {
+    return json({ error: "already_subscribed", message: "This account already has report access." }, { status: 409 }, applySecurityHeaders);
+  }
+  const secret = env.STRIPE_SECRET_KEY?.trim();
+  const price = (await resolveReportsPriceId(env)).priceId || "";
+  if (!secret || !env.BILLING_KV || !isReportsPriceId(price)) {
+    return json({
+      error: "reports_price_not_configured",
+      message: "Card subscription is not open yet. An admin can save a recurring Price id or grant access directly.",
+    }, { status: 503 }, applySecurityHeaders);
+  }
+  try {
+    const stripe = createStripeClient(secret);
+    const checkout = await stripe.checkout.sessions.create({
+      mode: "subscription",
+      client_reference_id: session.user.id,
+      success_url: `${origin}/market?reports=success&session_id={CHECKOUT_SESSION_ID}#executive-reports`,
+      cancel_url: `${origin}/market?reports=cancel#executive-reports`,
+      metadata: { globe_product: "market_reports" },
+      subscription_data: { metadata: { globe_product: "market_reports", user_id: session.user.id } },
+      line_items: [{ price, quantity: 1 }],
+      integration_identifier: integrationIdentifier(),
+    });
+    if (!checkout.url || !isAllowedStripePaymentUrl(checkout.url)) {
+      return json({ error: "checkout_unavailable", message: "Stripe did not return a checkout URL." }, { status: 502 }, applySecurityHeaders);
+    }
+    return json({ url: checkout.url }, { status: 200 }, applySecurityHeaders);
+  } catch {
+    return json({ error: "checkout_failed", message: "Stripe checkout did not open." }, { status: 502 }, applySecurityHeaders);
+  }
+}
+
+/** Confirm a reports Checkout Session for the signed-in user. Does not grant transit. */
+export async function claimMarketReportsCheckout(
+  request: Request,
+  env: BillingEnv,
+  applySecurityHeaders?: SecurityHeadersFn,
+): Promise<Response> {
+  const limited = await rateLimitDurable(env, `billing:reports-claim:${clientIp(request)}`, 20, 60_000, applySecurityHeaders);
+  if (limited) return limited;
+  const auth = await getSessionUser(request, env);
+  if (!auth) return json({ error: "login_required" }, { status: 401 }, applySecurityHeaders);
+  if (auth.user.marketReportAccess) return json({ access: true }, { status: 200 }, applySecurityHeaders);
+  const sessionId = new URL(request.url).searchParams.get("session_id")?.trim() || "";
+  if (!CHECKOUT_SESSION_ID.test(sessionId)) return json({ error: "session_id_required" }, { status: 400 }, applySecurityHeaders);
+  const secret = env.STRIPE_SECRET_KEY?.trim();
+  if (!secret) return json({ error: "stripe_not_configured" }, { status: 503 }, applySecurityHeaders);
+  try {
+    const stripe = createStripeClient(secret);
+    const checkout = await stripe.checkout.sessions.retrieve(sessionId);
+    const ref = typeof checkout.client_reference_id === "string" ? checkout.client_reference_id.trim() : "";
+    if (checkout.metadata?.globe_product !== "market_reports" || ref !== auth.user.id) {
+      return json({ error: "session_user_mismatch" }, { status: 403 }, applySecurityHeaders);
+    }
+    const result = await grantMarketReportsFromCheckout(env, checkout);
+    if (result !== "granted") return json({ error: "payment_not_complete", access: false }, { status: 402 }, applySecurityHeaders);
+    return json({ access: true }, { status: 200 }, applySecurityHeaders);
+  } catch {
+    return json({ error: "claim_failed" }, { status: 502 }, applySecurityHeaders);
+  }
+}
+
+/**
+ * Save or clear the admin Price id. A stored id overrides STRIPE_REPORTS_PRICE_ID.
+ * When STRIPE_SECRET_KEY is set, the Price must exist and be an active recurring price.
+ * The secret key itself is never read back to the client.
+ */
+export async function saveReportsSubscriptionPrice(
+  env: BillingEnv,
+  priceId: string | null,
+): Promise<{ ok: true; verified: boolean } | { ok: false; status: number; error: string; message: string }> {
+  if (!env.BILLING_KV) {
+    return { ok: false, status: 503, error: "kv_missing", message: "Billing storage is unavailable." };
+  }
+  if (!priceId) {
+    await writeReportsPriceId(env, null);
+    return { ok: true, verified: false };
+  }
+  if (!isReportsPriceId(priceId)) {
+    return { ok: false, status: 400, error: "invalid_price", message: "Enter a Stripe Price id that starts with price_." };
+  }
+  const secret = env.STRIPE_SECRET_KEY?.trim();
+  if (secret) {
+    try {
+      const stripe = createStripeClient(secret);
+      const price = await stripe.prices.retrieve(priceId);
+      if (!price.active || !price.recurring) {
+        return {
+          ok: false,
+          status: 400,
+          error: "price_not_recurring",
+          message: "That Price is not an active recurring Stripe price.",
+        };
+      }
+    } catch {
+      return { ok: false, status: 400, error: "price_not_found", message: "Stripe did not accept that Price id." };
+    }
+  }
+  await writeReportsPriceId(env, priceId);
+  return { ok: true, verified: Boolean(secret) };
 }
 
 // Re-export transit gate from auth (single source of truth)

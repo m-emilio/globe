@@ -74,6 +74,13 @@ export type UserRecord = {
   /** Why unlimited keys are on. Missing on older records. */
   unlimitedKeySource?: "stripe" | "admin";
   /**
+   * Market executive-summary subscription. Independent of transitPaid.
+   * Set by an admin grant or a paid Stripe Checkout for the reports price.
+   */
+  marketReportAccess?: boolean;
+  marketReportAccessSource?: "stripe" | "admin";
+  marketReportStripeCustomerId?: string;
+  /**
    * SHAKE256 seal of this account's fingerprint. The flag counts only when the seal matches.
    * A copied flag, or a fingerprint swapped on the record, does not transfer the privilege.
    */
@@ -104,6 +111,8 @@ export type PublicUser = {
   primaryUserId: string | null;
   transitPaid: boolean;
   unlimitedKeys: boolean;
+  /** Active market executive-summary subscription. Admins are also allowed at the report gate. */
+  marketReportAccess: boolean;
 };
 
 function parseCsvList(raw?: string): string[] {
@@ -735,6 +744,7 @@ function toPublicUser(user: UserRecord): PublicUser {
     primaryUserId: user.primaryUserId,
     transitPaid: Boolean(user.transitPaid),
     unlimitedKeys: unlimitedKeySealMatches(user),
+    marketReportAccess: Boolean(user.marketReportAccess),
   };
 }
 
@@ -1901,6 +1911,30 @@ export async function setUserUnlimitedKeys(
   } else {
     delete user.unlimitedKeySeal;
     delete user.unlimitedKeySource;
+  }
+  await env.BILLING_KV.put(userKey(userId), JSON.stringify(user));
+  return user;
+}
+
+/** Grant or revoke the market executive-summary subscription on an existing account. */
+export async function setUserMarketReportAccess(
+  env: AuthEnv,
+  userId: string,
+  active: boolean,
+  source?: "stripe" | "admin",
+  stripeCustomerId?: string | null,
+): Promise<UserRecord | null> {
+  if (!env.BILLING_KV) return null;
+  const raw = await env.BILLING_KV.get(userKey(userId));
+  if (!raw) return null;
+  const user = JSON.parse(raw) as UserRecord;
+  user.marketReportAccess = active;
+  if (!active) {
+    delete user.marketReportAccessSource;
+    delete user.marketReportStripeCustomerId;
+  } else {
+    if (source) user.marketReportAccessSource = source;
+    if (stripeCustomerId) user.marketReportStripeCustomerId = stripeCustomerId;
   }
   await env.BILLING_KV.put(userKey(userId), JSON.stringify(user));
   return user;

@@ -3,11 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#0a0907">
+  <meta name="theme-color" content="#0c0b09">
   <meta name="description" content="FederalKey auditing and consulting for security, compliance, managed IT and technology projects.">
   <title>Auditing and Consulting · FederalKey Market</title>
-  <link rel="stylesheet" href="/market.css?v=2">
-  <script src="/market.js?v=3" defer></script>
+  <link rel="stylesheet" href="/market.css?v=5">
+  <script src="/market.js?v=5" defer></script>
   <script src="/market-quotes.js?v=1" defer></script>
 </head>
 <body>
@@ -17,6 +17,8 @@
       <a class="brand" href="/market" aria-label="FederalKey Market"><strong>FederalKey</strong><span>Market</span></a>
       <nav aria-label="Market navigation">
         <a href="/">Globe</a>
+        <a href="#executive-reports">Reports</a>
+        <a href="#hardware">Hardware</a>
         <a href="#orders">Orders</a>
         <button type="button" id="open-cart" aria-haspopup="dialog" aria-controls="cart">Cart (<span id="count">0</span>)</button>
       </nav>
@@ -30,14 +32,18 @@
       <small id="quote-status">Loading Kraken quotes…</small>
     </div>
   </aside>
-  <main class="wrap" id="overview">
-    <section id="catalog" aria-labelledby="services-title">
+  <main class="wrap stage" id="overview">
+    <div class="carousel" id="market-carousel">
+      <div class="carousel-viewport" id="carousel-viewport" tabindex="0">
+        <div class="carousel-track" id="carousel-track">
+    <section class="slide" id="catalog" aria-labelledby="services-title">
+      <p class="kicker">FederalKey</p>
       <h1 id="services-title">Auditing &amp; Consulting</h1>
       <p class="intro">Security, compliance and technology services for the systems your organization depends on.</p>
       <div class="listings" id="catalog-list"><p role="status">Loading services…</p></div>
       <noscript>Enable JavaScript to load current prices and add a service to your cart.</noscript>
     </section>
-    <section class="library scope" aria-labelledby="practice-title">
+    <section class="slide library scope" id="practice" aria-labelledby="practice-title">
       <h2 id="practice-title">Areas of practice</h2>
       <div class="practice-grid">
         <div><h3>Identity and physical access</h3><p>Access provisioning, virtual and physical smart cards, PKI and physical access control systems.</p></div>
@@ -47,7 +53,7 @@
       </div>
       <a href="https://federalkey.org/">More about FederalKey</a>
     </section>
-    <section class="library" id="templates" aria-labelledby="templates-title">
+    <section class="slide library" id="templates" aria-labelledby="templates-title">
       <h2 id="templates-title">Report templates</h2>
       <p>Editable Word templates for PKI-related reviews across 13 frameworks.</p>
       <div class="access-box" id="template-access">
@@ -70,9 +76,27 @@
         <li><a href="/market-reports/fedramp.docx" download>FedRAMP<span aria-hidden="true">↓</span></a></li>
       </ul>
     </section>
-    <section class="library" id="orders" aria-labelledby="orders-title">
+    <section class="slide library" id="executive-reports" aria-labelledby="executive-reports-title">
+      <p class="kicker">Nightly · 8:00 PM ET</p>
+      <h2 id="executive-reports-title">Market Executive Summary Reports</h2>
+      <p id="executive-reports-teaser">A daily executive summary of BTC, ETH, Zcash, MSTR and MSTR derivatives, and the MSTC ETF. Published nightly at 8:00 PM Eastern Time. An active subscription opens the latest report and the archive of previous nights.</p>
+      <div class="access-box" id="reports-access">
+        <p id="reports-status" role="status">Checking your Globe session…</p>
+        <a class="action" id="reports-sign-in" href="/?signin=market-reports" hidden>Sign in to subscribe</a>
+        <button class="action" type="button" id="reports-subscribe" hidden>Subscribe</button>
+      </div>
+      <ol class="report-list" id="report-list" hidden></ol>
+    </section>
+    <section class="slide library" id="hardware" aria-labelledby="hardware-title">
+      <p class="kicker">Cards, readers, drones, services</p>
+      <h2 id="hardware-title">Hardware</h2>
+      <p>Smart cards, readers, drones, and services. Placeholder listings stay contact for quote until an admin sets a price.</p>
+      <div class="listings" id="hardware-list"><p role="status">Loading hardware…</p></div>
+      <p id="hardware-status" role="status"></p>
+    </section>
+    <section class="slide library" id="orders" aria-labelledby="orders-title">
       <h2 id="orders-title">Your orders</h2>
-      <p>View paid purchases and track their fulfillment.</p>
+      <p>View paid purchases and track their fulfillment. Quote requests for hardware and services are listed here too.</p>
       <div class="access-box">
         <p id="orders-status" role="status">Checking your Globe session…</p>
         <a class="action" id="orders-sign-in" href="/?signin=market-orders" hidden>Sign in to view orders</a>
@@ -80,6 +104,15 @@
         <button class="plain" type="button" id="orders-more" hidden>Load more</button>
       </div>
     </section>
+        </div>
+      </div>
+      <div class="carousel-bar">
+        <button type="button" class="plain" id="carousel-prev" aria-label="Previous section">Prev</button>
+        <div class="carousel-dots" id="carousel-dots" role="tablist" aria-label="Market sections"></div>
+        <button type="button" class="plain" id="carousel-next" aria-label="Next section">Next</button>
+      </div>
+      <p class="sr-only" id="carousel-status" aria-live="polite"></p>
+    </div>
   </main>
   <footer class="wrap market-footer">
     <a href="https://federalkey.org/">FederalKey</a>

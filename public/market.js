@@ -192,6 +192,7 @@
     } else if (!ordersLoaded && !pendingOrder) {
       void loadOrders();
     }
+    void loadReports();
   }
 
   function orderEntry(order) {
@@ -207,6 +208,232 @@
     );
     return entry;
   }
+
+  function inquiryEntry(item) {
+    const entry = document.createElement("li");
+    const price = item.quoteOnly || !Number.isSafeInteger(item.priceCents) ? "Contact for quote" : money(item.priceCents);
+    const when = Number.isFinite(Date.parse(item.orderedAt)) ? new Date(item.orderedAt).toLocaleDateString() : "";
+    entry.append(
+      node("strong", typeof item.name === "string" ? item.name : "Quote request"),
+      node("strong", price),
+      node("span", [when, item.category, "Quote request"].filter(Boolean).join(" · "), "order-meta"),
+      node("span", fulfillment[item.fulfillment] || "Order received", "order-state"),
+    );
+    return entry;
+  }
+
+  function reportHref(value) {
+    return typeof value === "string" && /^\/market\/executive-reports\/(?:seed-daily-hub|rpt_[a-f0-9]{32})$/.test(value) ? value : null;
+  }
+
+  function httpsUrl(value) {
+    try {
+      const url = new URL(value);
+      return url.protocol === "https:" && !url.username && !url.password ? url.href : null;
+    } catch { return null; }
+  }
+
+  async function loadReports() {
+    const status = byId("reports-status");
+    const list = byId("report-list");
+    const signIn = byId("reports-sign-in");
+    const subscribe = byId("reports-subscribe");
+    signIn.hidden = signedIn !== false;
+    subscribe.hidden = true;
+    list.hidden = true;
+    list.replaceChildren();
+    if (signedIn === null) {
+      status.textContent = "Checking your Globe session…";
+      return;
+    }
+    try {
+      const response = await fetch("/api/market/executive-reports", { credentials: "same-origin", cache: "no-store" });
+      if (!response.ok) throw new Error();
+      const body = await response.json();
+      if (typeof body.teaser === "string" && body.teaser) byId("executive-reports-teaser").textContent = body.teaser;
+      if (body.access === true && Array.isArray(body.reports)) {
+        status.textContent = body.reports.length ? "Your subscription includes the latest report and the archive." : "No reports have been published yet.";
+        body.reports.forEach((report, index) => {
+          const href = reportHref(report && report.href);
+          if (!href || typeof report.title !== "string") return;
+          const item = document.createElement("li");
+          if (index === 0) item.append(node("span", "Latest", "latest"));
+          const link = document.createElement("a");
+          link.href = href;
+          link.textContent = report.title;
+          link.rel = "noopener noreferrer";
+          const meta = node("span", "", "report-meta");
+          const date = typeof report.date === "string" ? report.date : "";
+          const summary = typeof report.summary === "string" ? report.summary : "";
+          meta.textContent = [date, summary].filter(Boolean).join(" — ");
+          item.append(link, meta);
+          list.append(item);
+        });
+        list.hidden = list.childElementCount === 0;
+        return;
+      }
+      subscribe.hidden = signedIn !== true;
+      status.textContent = signedIn === true
+        ? "A subscription is required to open the latest report and the archive."
+        : signedIn === "unavailable"
+          ? "Globe could not check your session. Reload to try again."
+          : "Sign in to subscribe. The report archive stays closed until then.";
+    } catch {
+      status.textContent = "Reports could not load. Reload to try again.";
+    }
+  }
+
+  function hardwareNote(text, error) {
+    const status = byId("hardware-status");
+    status.textContent = text;
+    status.classList.toggle("bad", Boolean(error));
+  }
+
+  function hardwareCard(product) {
+    const card = node("article", "", "listing");
+    const image = httpsUrl(product.imageUrl);
+    if (image) {
+      const photo = document.createElement("img");
+      photo.className = "product-photo";
+      photo.src = image;
+      photo.alt = "";
+      card.append(photo);
+    }
+    const price = node("p", product.quoteOnly || !Number.isSafeInteger(product.priceCents) ? "Contact for quote" : money(product.priceCents), "price");
+    if (!product.quoteOnly && Number.isSafeInteger(product.priceCents)) price.append(node("small", "USD"));
+    const actions = node("div", "", "product-actions");
+    const unavailable = product.availability === "unavailable" || product.stock === 0;
+    if (unavailable) {
+      actions.append(node("span", "Unavailable", "quote-tag"));
+    } else if (product.quoteOnly || !Number.isSafeInteger(product.priceCents)) {
+      const quote = node("button", "Request quote", "action");
+      quote.type = "button";
+      quote.addEventListener("click", () => void requestQuote(product, quote));
+      actions.append(quote);
+    } else {
+      const buy = node("button", "Check out with Stripe", "action");
+      buy.type = "button";
+      buy.addEventListener("click", () => void buyHardware(product, buy));
+      const quote = node("button", "Request quote", "plain");
+      quote.type = "button";
+      quote.addEventListener("click", () => void requestQuote(product, quote));
+      actions.append(buy, quote);
+    }
+    card.append(
+      node("p", product.category || "Hardware", "kicker"),
+      node("h2", product.name),
+      node("p", product.description || "", "product-copy"),
+      price,
+    );
+    if (product.stock != null) card.append(node("p", product.stock + " in stock", "report-meta"));
+    card.append(actions);
+    return card;
+  }
+
+  async function loadHardware() {
+    const list = byId("hardware-list");
+    try {
+      const response = await fetch("/api/market/hardware", { headers: { accept: "application/json" } });
+      if (!response.ok) throw new Error();
+      const body = await response.json();
+      const products = Array.isArray(body.products) ? body.products.filter((item) => item && typeof item.id === "string" && typeof item.name === "string") : [];
+      list.replaceChildren(...(products.length ? products.map(hardwareCard) : [node("p", "No hardware or services are listed right now.")]));
+    } catch {
+      const retry = node("button", "Reload hardware", "plain");
+      retry.type = "button";
+      retry.addEventListener("click", () => void loadHardware());
+      list.replaceChildren(node("p", "Hardware listings are temporarily unavailable."), retry);
+    }
+  }
+
+  async function requestQuote(product, button) {
+    if (signedIn !== true) {
+      location.assign("/?signin=market-hardware");
+      return;
+    }
+    button.disabled = true;
+    hardwareNote("");
+    try {
+      const response = await fetch("/api/market/hardware-quote", {
+        method: "POST", credentials: "same-origin",
+        headers: { accept: "application/json", "content-type": "application/json" },
+        body: JSON.stringify({ productId: product.id }),
+      });
+      if (response.status === 401) {
+        signedIn = false;
+        hardwareNote("Sign in to request a quote.", true);
+        paintMemberAccess();
+        return;
+      }
+      if (!response.ok) throw new Error();
+      hardwareNote("Quote requested for " + product.name + ". It is listed under Your orders.");
+      ordersLoaded = false;
+      if (signedIn === true) void loadOrders();
+    } catch {
+      hardwareNote("The quote request could not be saved. Try again.", true);
+    } finally { button.disabled = false; }
+  }
+
+  async function buyHardware(product, button) {
+    if (signedIn !== true) {
+      location.assign("/?signin=market-hardware");
+      return;
+    }
+    button.disabled = true;
+    hardwareNote("");
+    try {
+      const response = await fetch("/api/billing/market-hardware-checkout", {
+        method: "POST", credentials: "same-origin",
+        headers: { accept: "application/json", "content-type": "application/json" },
+        body: JSON.stringify({ productId: product.id }),
+      });
+      const body = await response.json().catch(() => ({}));
+      if (response.status === 401) {
+        signedIn = false;
+        hardwareNote("Sign in to check out.", true);
+        paintMemberAccess();
+        return;
+      }
+      if (response.status === 503 || body.error === "stripe_not_configured") {
+        hardwareNote("Card checkout is not open for this listing. Request a quote instead.", true);
+        return;
+      }
+      const url = stripeUrl(body.url);
+      if (!response.ok || !url) throw new Error();
+      location.assign(url);
+    } catch {
+      hardwareNote("Stripe checkout could not open. You can request a quote instead.", true);
+    } finally { button.disabled = false; }
+  }
+
+  byId("reports-subscribe").addEventListener("click", async () => {
+    const button = byId("reports-subscribe");
+    button.disabled = true;
+    byId("reports-status").textContent = "Opening subscription checkout…";
+    try {
+      const response = await fetch("/api/billing/market-reports-checkout", {
+        method: "POST", credentials: "same-origin", headers: { accept: "application/json" },
+      });
+      const body = await response.json().catch(() => ({}));
+      if (response.status === 401) {
+        location.assign("/?signin=market-reports");
+        return;
+      }
+      if (body.error === "reports_price_not_configured" || response.status === 503) {
+        byId("reports-status").textContent = "Card subscription is not open yet. Contact FederalKey and an admin can grant access.";
+        return;
+      }
+      if (body.error === "already_subscribed") {
+        await loadReports();
+        return;
+      }
+      const url = stripeUrl(body.url);
+      if (!response.ok || !url) throw new Error();
+      location.assign(url);
+    } catch {
+      byId("reports-status").textContent = "Subscription checkout could not open. Try again, or ask an admin to grant access.";
+    } finally { button.disabled = false; }
+  });
 
   async function loadOrders(after = null) {
     if (ordersBusy) return;
@@ -229,6 +456,7 @@
       const page = await response.json();
       if (!after) list.replaceChildren();
       list.append(...page.orders.map(orderEntry));
+      if (!after && Array.isArray(page.inquiries)) list.append(...page.inquiries.map(inquiryEntry));
       ordersLoaded = true;
       nextOrder = page.importing ? null : page.next;
       label.textContent = page.importing ? "Earlier purchases are being added to your history." :
@@ -344,6 +572,136 @@
     message("Payment status is unconfirmed. Check your receipt before starting another checkout.");
     paintCart();
   });
+  const carousel = setupCarousel();
+
+  function setupCarousel() {
+    const root = byId("market-carousel");
+    const viewport = byId("carousel-viewport");
+    const track = byId("carousel-track");
+    const dotList = byId("carousel-dots");
+    const status = byId("carousel-status");
+    const slides = [...root.querySelectorAll(".slide")];
+    const labels = {
+      catalog: "Auditing",
+      practice: "Practice",
+      templates: "Templates",
+      "executive-reports": "Reports",
+      hardware: "Hardware",
+      orders: "Orders",
+    };
+    if (!slides.length) return { sync() {} };
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    let index = 0;
+    let timer = 0;
+    let hover = false;
+    let focusInside = false;
+    let swiped = false;
+    document.body.classList.add("carousel-ready");
+    slides.forEach((slide, i) => {
+      const tab = document.createElement("button");
+      tab.type = "button";
+      tab.className = "carousel-dot";
+      tab.id = "carousel-tab-" + slide.id;
+      tab.setAttribute("role", "tab");
+      tab.setAttribute("aria-controls", slide.id);
+      tab.textContent = labels[slide.id] || "Section";
+      tab.addEventListener("click", () => show(i, true));
+      dotList.append(tab);
+      slide.setAttribute("role", "tabpanel");
+      slide.setAttribute("aria-labelledby", tab.id);
+    });
+    function held() {
+      return hover || focusInside || dialog.open;
+    }
+    function arm() {
+      window.clearInterval(timer);
+      timer = 0;
+      if (reduce || held()) return;
+      timer = window.setInterval(() => show(index + 1, false), 8000);
+    }
+    function show(next, user) {
+      index = (next + slides.length) % slides.length;
+      track.style.transform = "translateX(" + (-index * 100) + "%)";
+      slides.forEach((slide, i) => {
+        const on = i === index;
+        slide.inert = !on;
+        slide.setAttribute("aria-hidden", on ? "false" : "true");
+        const tab = dotList.children[i];
+        tab.setAttribute("aria-selected", on ? "true" : "false");
+        tab.tabIndex = on ? 0 : -1;
+      });
+      const slide = slides[index];
+      if (user) slide.scrollTop = 0;
+      if (user && slide.id && location.hash !== "#" + slide.id) {
+        history.replaceState(null, "", location.pathname + location.search + "#" + slide.id);
+        status.textContent = (labels[slide.id] || "Section") + ".";
+      }
+      arm();
+    }
+    function sync() {
+      const id = location.hash.replace(/^#/, "");
+      const found = slides.findIndex((slide) => slide.id === id);
+      if (found >= 0) show(found, false);
+    }
+    byId("carousel-prev").addEventListener("click", () => show(index - 1, true));
+    byId("carousel-next").addEventListener("click", () => show(index + 1, true));
+    root.addEventListener("mouseenter", () => { hover = true; arm(); });
+    root.addEventListener("mouseleave", () => { hover = false; arm(); });
+    root.addEventListener("focusin", () => { focusInside = true; arm(); });
+    root.addEventListener("focusout", (event) => {
+      if (!root.contains(event.relatedTarget)) {
+        focusInside = false;
+        arm();
+      }
+    });
+    root.addEventListener("keydown", (event) => {
+      const tag = event.target && event.target.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || event.target.isContentEditable) return;
+      if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+      event.preventDefault();
+      show(index + (event.key === "ArrowRight" ? 1 : -1), true);
+    });
+    let startX = 0;
+    let startY = 0;
+    let tracking = false;
+    viewport.addEventListener("pointerdown", (event) => {
+      if (event.pointerType === "mouse" && event.button !== 0) return;
+      tracking = true;
+      startX = event.clientX;
+      startY = event.clientY;
+    });
+    window.addEventListener("pointerup", (event) => {
+      if (!tracking) return;
+      tracking = false;
+      const dx = event.clientX - startX;
+      const dy = event.clientY - startY;
+      if (Math.abs(dx) < 56 || Math.abs(dx) < Math.abs(dy) * 1.2) return;
+      swiped = true;
+      show(index + (dx < 0 ? 1 : -1), true);
+    });
+    window.addEventListener("pointercancel", () => { tracking = false; });
+    document.addEventListener("click", (event) => {
+      if (swiped) {
+        swiped = false;
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+      const link = event.target.closest && event.target.closest("a[href^='#']");
+      if (!link) return;
+      const found = slides.findIndex((slide) => slide.id === link.getAttribute("href").slice(1));
+      if (found < 0) return;
+      event.preventDefault();
+      show(found, true);
+    }, true);
+    window.addEventListener("hashchange", sync);
+    const watchDialog = new MutationObserver(() => arm());
+    watchDialog.observe(dialog, { attributes: true, attributeFilter: ["open"] });
+    const found = slides.findIndex((slide) => slide.id === location.hash.replace(/^#/, ""));
+    show(found >= 0 ? found : 0, false);
+    return { sync };
+  }
+
   async function start() {
     const params = new URLSearchParams(location.search);
     const outcome = params.get("checkout");
@@ -360,8 +718,27 @@
     } else if (outcome === "success" && !pendingOrder) {
       message("The checkout return is missing a valid session.", true);
     }
-    const [ready] = await Promise.all([loadCatalog(), loadSession()]);
+    const reportsOutcome = params.get("reports");
+    if (reportsOutcome === "cancel") {
+      byId("reports-status").textContent = "Subscription checkout was canceled.";
+      history.replaceState(null, "", "/market#executive-reports");
+    }
+    const [ready] = await Promise.all([loadCatalog(), loadSession(), loadHardware()]);
+    if (reportsOutcome === "success") {
+      const reportSession = params.get("session_id");
+      if (reportSession && orderIdPattern.test(reportSession)) {
+        try {
+          const claimed = await fetch("/api/billing/market-reports-order?session_id=" + encodeURIComponent(reportSession), {
+            credentials: "same-origin", cache: "no-store",
+          });
+          if (claimed.ok) byId("reports-status").textContent = "Subscription confirmed.";
+        } catch { /* The reports list still refreshes from the account flag. */ }
+        await loadReports();
+      }
+      history.replaceState(null, "", "/market#executive-reports");
+    }
     if (ready && pendingOrder) await confirmOrder();
+    carousel.sync();
   }
   start();
 })();

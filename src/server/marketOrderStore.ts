@@ -3,7 +3,39 @@ import type { FulfillmentStatus, MarketOrder } from "../marketOrders";
 import { MARKET_ITEMS, isMarketSku, type MarketSku } from "./market";
 
 export const marketSessionPattern = /^cs_(test_|live_)?[a-zA-Z0-9]{8,200}$/;
+export const inquiryIdPattern = /^inq_[a-f0-9]{32}$/;
 const legacyPrefix = "market:order:";
+
+export type MarketInquiryInput = {
+  userId: string;
+  productId: string;
+  name: string;
+  category: string;
+  note: string;
+  quoteOnly: boolean;
+  priceCents: number | null;
+  currency: string | null;
+  stripeSessionId: string | null;
+};
+
+export type MarketInquiry = {
+  id: string;
+  userId: string;
+  productId: string;
+  name: string;
+  category: string;
+  note: string;
+  quoteOnly: boolean;
+  priceCents: number | null;
+  currency: string | null;
+  stripeSessionId: string | null;
+  orderedAt: string;
+  fulfillment: FulfillmentStatus;
+  updatedAt: string;
+  revision: number;
+};
+
+type InquiryRow = Omit<MarketInquiry, "quoteOnly"> & { quoteOnly: number };
 
 export type MarketPurchase = Pick<MarketOrder, "sessionId" | "names" | "amountTotal" | "currency" | "orderedAt"> & {
   userId: string;
@@ -18,6 +50,18 @@ export function marketOrders(env: MarketOrderBindings) {
 
 function readOrder(row: OrderRow) {
   return { ...row, skus: JSON.parse(row.skus) as MarketSku[], names: JSON.parse(row.names) as string[] };
+}
+
+function readInquiry(row: InquiryRow): MarketInquiry {
+  return { ...row, quoteOnly: row.quoteOnly === 1 };
+}
+
+function newInquiryId(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  let hex = "";
+  for (const byte of bytes) hex += byte.toString(16).padStart(2, "0");
+  return `inq_${hex}`;
 }
 
 export class MarketOrderStore extends DurableObject<{ BILLING_KV?: KVNamespace }> {
@@ -37,6 +81,14 @@ export class MarketOrderStore extends DurableObject<{ BILLING_KV?: KVNamespace }
       changedBy TEXT NOT NULL, previous TEXT NOT NULL, status TEXT NOT NULL,
       PRIMARY KEY (sessionId, revision)
     )`);
+    sql.exec(`CREATE TABLE IF NOT EXISTS inquiries (
+      id TEXT PRIMARY KEY, userId TEXT NOT NULL, productId TEXT NOT NULL, name TEXT NOT NULL,
+      category TEXT NOT NULL, note TEXT NOT NULL, quoteOnly INTEGER NOT NULL, priceCents INTEGER,
+      currency TEXT, stripeSessionId TEXT, orderedAt TEXT NOT NULL, fulfillment TEXT NOT NULL,
+      updatedAt TEXT NOT NULL, revision INTEGER NOT NULL
+    )`);
+    sql.exec("CREATE INDEX IF NOT EXISTS inquiry_owner ON inquiries (userId, orderedAt DESC, id DESC)");
+    sql.exec("CREATE UNIQUE INDEX IF NOT EXISTS inquiry_stripe ON inquiries (stripeSessionId)");
   }
 
   async record(purchase: MarketPurchase) {
@@ -145,6 +197,67 @@ export class MarketOrderStore extends DurableObject<{ BILLING_KV?: KVNamespace }
         status, at, revision + 1, sessionId);
       sql.exec("INSERT INTO fulfillment_events VALUES (?, ?, ?, ?, ?, ?)",
         sessionId, revision + 1, at, actor, row.fulfillment, status);
+      return "saved";
+    });
+  }
+
+  async createInquiry(input: MarketInquiryInput): Promise<{ inquiry: MarketInquiry; created: boolean }> {
+    const created = this.ctx.storage.transactionSync(() => {
+      if (input.stripeSessionId) {
+        const existing = this.findInquiryByStripe(input.stripeSessionId);
+        if (existing) return { inquiry: existing, created: false };
+      }
+      const id = newInquiryId();
+      const at = new Date().toISOString();
+      this.ctx.storage.sql.exec(
+        `INSERT INTO inquiries (
+          id, userId, productId, name, category, note, quoteOnly, priceCents, currency,
+          stripeSessionId, orderedAt, fulfillment, updatedAt, revision
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'received', ?, 0)`,
+        id, input.userId, input.productId, input.name, input.category, input.note,
+        input.quoteOnly ? 1 : 0, input.priceCents, input.currency, input.stripeSessionId, at, at,
+      );
+      const inquiry = this.findInquiry(id);
+      if (!inquiry) throw new Error("Inquiry was not recorded");
+      return { inquiry, created: true };
+    });
+    return created;
+  }
+
+  private findInquiry(id: string): MarketInquiry | null {
+    const row = this.ctx.storage.sql.exec<InquiryRow>("SELECT * FROM inquiries WHERE id = ?", id).toArray()[0];
+    return row ? readInquiry(row) : null;
+  }
+
+  private findInquiryByStripe(sessionId: string): MarketInquiry | null {
+    const row = this.ctx.storage.sql.exec<InquiryRow>(
+      "SELECT * FROM inquiries WHERE stripeSessionId = ?", sessionId,
+    ).toArray()[0];
+    return row ? readInquiry(row) : null;
+  }
+
+  async listInquiries(userId: string | null, limit = 40): Promise<MarketInquiry[]> {
+    const cap = Math.min(Math.max(limit, 1), 50);
+    const rows = userId
+      ? this.ctx.storage.sql.exec<InquiryRow>(
+          "SELECT * FROM inquiries WHERE userId = ? ORDER BY orderedAt DESC, id DESC LIMIT ?", userId, cap,
+        ).toArray()
+      : this.ctx.storage.sql.exec<InquiryRow>(
+          "SELECT * FROM inquiries ORDER BY orderedAt DESC, id DESC LIMIT ?", cap,
+        ).toArray();
+    return rows.map(readInquiry);
+  }
+
+  async updateInquiry(id: string, revision: number, status: FulfillmentStatus) {
+    return this.ctx.storage.transactionSync(() => {
+      const sql = this.ctx.storage.sql;
+      const row = sql.exec<InquiryRow>("SELECT * FROM inquiries WHERE id = ?", id).toArray()[0];
+      if (!row) return "missing";
+      if (row.revision !== revision) return "conflict";
+      if (row.fulfillment === status) return "saved";
+      const at = new Date().toISOString();
+      sql.exec("UPDATE inquiries SET fulfillment = ?, updatedAt = ?, revision = ? WHERE id = ?",
+        status, at, revision + 1, id);
       return "saved";
     });
   }

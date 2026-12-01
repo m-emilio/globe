@@ -8840,3 +8840,17 @@ button[aria-busy="true"],
   border: 1px solid #687865;
   padding: 7px;
 }
+.admin-market-desk { margin-block: 20px 8px; }
+.admin-market-form, .admin-market-desk label { display: grid; gap: 6px; margin-top: 10px; }
+.admin-market-desk input, .admin-market-desk textarea, .admin-market-desk select {
+  background: #101710;
+  color: #fff;
+  border: 1px solid #687865;
+  border-radius: 6px;
+  padding: 8px;
+  font: inherit;
+  width: 100%;
+}
+.admin-market-desk textarea { min-height: 72px; }
+.admin-market-desk .admin-check { display: flex; align-items: center; gap: 8px; }
+.admin-market-desk .admin-check input { width: auto; }
