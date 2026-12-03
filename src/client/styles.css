@@ -1747,6 +1747,7 @@ a.nav-title:focus-visible {
     linear-gradient(160deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.02)),
     rgba(20, 28, 40, 0.75);
   color: #7ee0ff;
+  text-decoration: none;
   cursor: pointer;
   display: inline-flex;
   flex-direction: column;
@@ -8337,6 +8338,21 @@ button[aria-busy="true"],
   .modal-close {
     width: 36px;
     height: 36px;
+  }
+}
+
+@media (max-width: 440px) {
+  .mac-dock-inner {
+    padding-inline: 5px;
+  }
+
+  .mac-dock-item {
+    width: var(--touch-min);
+    min-width: var(--touch-min);
+  }
+
+  .mac-dock-separator {
+    display: none;
   }
 }
 

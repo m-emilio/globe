@@ -329,6 +329,15 @@ export function AppChunk2({ b }: { b: GlobeApi }) {
             </span>
             <span className="mac-dock-label">Feed</span>
           </button>
+          <a href="/market#catalog" className="mac-dock-item" aria-label="Marketplace" title="Marketplace">
+            <span className="mac-dock-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24">
+                <path d="M6 8h12l1.5 12h-15L6 8Z" />
+                <path d="M9 10V6a3 3 0 1 1 6 0v4" />
+              </svg>
+            </span>
+            <span className="mac-dock-label">Market</span>
+          </a>
           <span className="mac-dock-separator" aria-hidden="true" />
           <button
             type="button"
