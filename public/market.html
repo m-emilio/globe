@@ -6,8 +6,8 @@
   <meta name="theme-color" content="#0c0b09">
   <meta name="description" content="FederalKey auditing and consulting for security, compliance, managed IT and technology projects.">
   <title>Auditing and Consulting · FederalKey Market</title>
-  <link rel="stylesheet" href="/market.css?v=6">
-  <script src="/market.js?v=6" defer></script>
+  <link rel="stylesheet" href="/market.css?v=7">
+  <script src="/market.js?v=7" defer></script>
   <script src="/market-quotes.js?v=1" defer></script>
 </head>
 <body>
@@ -35,9 +35,20 @@
   <main class="wrap stage" id="overview">
     <div class="carousel" id="market-carousel">
       <div class="carousel-bar" id="carousel-bar">
-        <button type="button" class="plain" id="carousel-prev" aria-label="Previous section">Prev</button>
-        <div class="carousel-dots" id="carousel-dots" role="tablist" aria-label="Market sections"></div>
-        <button type="button" class="plain" id="carousel-next" aria-label="Next section">Next</button>
+        <details class="catalog-menu" id="catalog-menu">
+          <summary id="catalog-menu-toggle" aria-describedby="catalog-current">
+            <span class="hamburger" aria-hidden="true"></span>
+            Catalog menu
+          </summary>
+          <div class="catalog-menu-panel">
+            <div class="catalog-menu-tabs" id="carousel-dots" role="tablist" aria-label="Market sections" aria-orientation="vertical"></div>
+            <div class="catalog-menu-steps">
+              <button type="button" class="plain" id="carousel-prev" aria-label="Previous section">Previous</button>
+              <button type="button" class="plain" id="carousel-next" aria-label="Next section">Next</button>
+            </div>
+          </div>
+        </details>
+        <span class="catalog-current" id="catalog-current">Auditing &amp; Practice</span>
       </div>
       <div class="carousel-viewport" id="carousel-viewport" tabindex="0">
         <div class="carousel-track" id="carousel-track">

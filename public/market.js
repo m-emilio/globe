@@ -582,7 +582,11 @@
     const viewport = byId("carousel-viewport");
     const track = byId("carousel-track");
     const bar = byId("carousel-bar");
-    const dotList = byId("carousel-dots");
+    const menu = byId("catalog-menu");
+    const menuPanel = menu.querySelector(".catalog-menu-panel");
+    const toggle = byId("catalog-menu-toggle");
+    const current = byId("catalog-current");
+    const tabs = byId("carousel-dots");
     const status = byId("carousel-status");
     const slides = [...track.children];
     const labels = {
@@ -604,18 +608,17 @@
     slides.forEach((slide, i) => {
       const tab = document.createElement("button");
       tab.type = "button";
-      tab.className = "carousel-dot";
       tab.id = "carousel-tab-" + slide.id;
       tab.setAttribute("role", "tab");
       tab.setAttribute("aria-controls", slide.id);
       tab.textContent = labels[slide.id] || "Section";
-      tab.addEventListener("click", () => show(i, true));
-      dotList.append(tab);
+      tab.addEventListener("click", () => choose(i));
+      tabs.append(tab);
       slide.setAttribute("role", "tabpanel");
       slide.setAttribute("aria-labelledby", tab.id);
     });
     function held() {
-      return hover || focusInside || engaged || dialog.open;
+      return hover || focusInside || engaged || menu.open || dialog.open;
     }
     function arm() {
       window.clearInterval(timer);
@@ -630,16 +633,18 @@
         const on = i === index;
         slide.inert = !on;
         slide.setAttribute("aria-hidden", on ? "false" : "true");
-        const tab = dotList.children[i];
+        const tab = tabs.children[i];
         tab.setAttribute("aria-selected", on ? "true" : "false");
         tab.tabIndex = on ? 0 : -1;
       });
       const slide = slides[index];
+      const label = labels[slide.id] || "Section";
+      current.textContent = label;
       if (user || target) engaged = true;
       if (user) {
         const hash = "#" + (target || slide).id;
         if (location.hash !== hash) history.replaceState(null, "", location.pathname + location.search + hash);
-        status.textContent = (labels[slide.id] || "Section") + ".";
+        status.textContent = label + ".";
       }
       if (target && target !== slide) {
         const top = target.getBoundingClientRect().top;
@@ -658,6 +663,20 @@
       }
       arm();
     }
+    function fitMenu() {
+      if (!menu.open) return;
+      const space = window.innerHeight - menuPanel.getBoundingClientRect().top - 8;
+      menuPanel.style.setProperty("--catalog-menu-space", Math.max(44, space) + "px");
+    }
+    function closeMenu(restoreFocus = false) {
+      if (!menu.open) return;
+      menu.open = false;
+      if (restoreFocus) toggle.focus({ preventScroll: true });
+    }
+    function choose(next) {
+      show(next, true);
+      closeMenu(true);
+    }
     function showHash(hash, user) {
       const target = byId(hash.slice(1));
       const found = slides.indexOf(target?.closest(".slide"));
@@ -668,8 +687,13 @@
     function sync() {
       return showHash(location.hash, false);
     }
-    byId("carousel-prev").addEventListener("click", () => show(index - 1, true));
-    byId("carousel-next").addEventListener("click", () => show(index + 1, true));
+    byId("carousel-prev").addEventListener("click", () => choose(index - 1));
+    byId("carousel-next").addEventListener("click", () => choose(index + 1));
+    menu.addEventListener("toggle", () => { fitMenu(); arm(); });
+    window.addEventListener("resize", fitMenu);
+    menu.addEventListener("focusout", (event) => {
+      if (event.relatedTarget && !menu.contains(event.relatedTarget)) closeMenu();
+    });
     root.addEventListener("mouseenter", () => { hover = true; arm(); });
     root.addEventListener("mouseleave", () => { hover = false; arm(); });
     root.addEventListener("focusin", () => { focusInside = true; arm(); });
@@ -680,12 +704,23 @@
       }
     });
     root.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && menu.open) {
+        event.preventDefault();
+        closeMenu(true);
+        return;
+      }
       const tag = event.target && event.target.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || event.target.isContentEditable) return;
-      if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+      const onTab = tabs.contains(event.target);
+      let next;
+      if (event.key === "ArrowRight" || (onTab && event.key === "ArrowDown")) next = index + 1;
+      else if (event.key === "ArrowLeft" || (onTab && event.key === "ArrowUp")) next = index - 1;
+      else if (onTab && event.key === "Home") next = 0;
+      else if (onTab && event.key === "End") next = slides.length - 1;
+      else return;
       event.preventDefault();
-      show(index + (event.key === "ArrowRight" ? 1 : -1), true);
-      if (event.target.matches("[role=tab]")) dotList.children[index].focus({ preventScroll: true });
+      show(next, true);
+      if (onTab) tabs.children[index].focus();
     });
     let startX = 0;
     let startY = 0;
@@ -709,10 +744,12 @@
       const dy = event.clientY - startY;
       if (Math.abs(dx) < 56 || Math.abs(dx) < Math.abs(dy) * 1.2) return;
       swiped = true;
+      closeMenu();
       show(index + (dx < 0 ? 1 : -1), true);
     });
     window.addEventListener("pointercancel", () => { tracking = false; });
     document.addEventListener("click", (event) => {
+      if (!menu.contains(event.target)) closeMenu();
       if (swiped) {
         swiped = false;
         event.preventDefault();
