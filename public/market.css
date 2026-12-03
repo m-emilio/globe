@@ -59,7 +59,7 @@ h1 { font: 500 clamp(2.6rem, 6vw, 4.6rem)/.96 var(--serif); letter-spacing: -.04
 .listing .audience, .listing .product-copy { color: var(--muted); max-width: 48ch; margin-top: 10px; }
 .price { margin-top: 18px; font: 560 clamp(1.35rem, 2.4vw, 1.85rem)/1.2 var(--mono); letter-spacing: -.04em; }
 .price small, .quote-tag { color: var(--muted); font: .72rem var(--mono); letter-spacing: .04em; margin-left: .45em; }
-.action { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; background: var(--gold); color: #24180a; padding: 9px 18px; border: 1px solid var(--gold); border-radius: 999px; font: 650 .82rem/1.4 var(--mono); text-decoration: none; }
+.action { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; max-width: 100%; background: var(--gold); color: #24180a; padding: 9px 18px; border: 1px solid var(--gold); border-radius: 999px; font: 650 .82rem/1.4 var(--mono); text-align: center; text-decoration: none; }
 .action:hover { background: #f0d7a2; color: #24180a; }
 .service-actions, .product-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; margin-block: 16px 4px; }
 .service-actions a { font-size: .87rem; }
@@ -74,7 +74,7 @@ dd { margin: 2px 0 0; color: var(--muted); }
 .downloads { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 28px; padding: 0; margin: 22px 0 0; list-style: none; }
 .downloads a { display: flex; justify-content: space-between; gap: 8px; align-items: center; min-height: 48px; padding: 8px 2px; border-bottom: 1px solid var(--line); color: var(--ink); text-decoration: none; }
 .downloads a span, .downloads a:hover { color: var(--gold); }
-dialog { color: var(--ink); background: var(--panel); border: 1px solid var(--gold-deep); border-radius: 16px; padding: 24px; width: min(440px, calc(100% - 28px)); max-height: 85dvh; }
+dialog { color: var(--ink); background: var(--panel); border: 1px solid var(--gold-deep); border-radius: 16px; padding: 24px; width: min(440px, calc(100% - 28px)); max-height: 85dvh; overflow-wrap: anywhere; }
 dialog::backdrop { background: rgb(8 7 5 / 78%); }
 .cart-head { margin-bottom: 18px; }
 #cart-lines { margin: 0; padding: 0; list-style: none; }
@@ -111,13 +111,14 @@ dialog .action, #retry-order, #dismiss-order { width: 100%; margin-top: 14px; }
   .brand span { padding-left: 8px; font-size: .68rem; }
   .quotes { justify-content: space-between; column-gap: 8px; }
   .quotes small { flex-basis: 100%; margin: 0; }
-  .listings, .practice-grid { grid-template-columns: 1fr; }
+  .listings, .practice-grid { grid-template-columns: minmax(0, 1fr); }
   .downloads { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 16px; }
 }
 @media (max-width: 405px) { .brand span { display: none; } }
 @media (max-width: 350px) { .downloads { grid-template-columns: 1fr; } .quotes { font-size: .7rem; } }
 
 .carousel-bar { display: none; }
+.slide > .library { margin: clamp(24px, 4vw, 40px) 0 0; padding-top: clamp(16px, 3vw, 24px); }
 .carousel-dots { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
 .carousel-dots button {
   border: 1px solid var(--line);
@@ -126,7 +127,8 @@ dialog .action, #retry-order, #dismiss-order { width: 100%; margin-top: 14px; }
   border-radius: 999px;
   min-height: 36px;
   padding: 4px 10px;
-  font: 600 .72rem/1 var(--mono);
+  font: 600 .72rem/1.3 var(--mono);
+  overflow-wrap: anywhere;
 }
 .carousel-dots button[aria-selected="true"] { background: var(--gold); border-color: var(--gold); color: #24180a; }
 body.carousel-ready {
@@ -143,9 +145,9 @@ body.carousel-ready .stage {
   display: flex;
   width: min(1120px, calc(100% - 32px));
 }
-body.carousel-ready .carousel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-body.carousel-ready .carousel-viewport { flex: 1; min-height: 0; min-width: 0; overflow: hidden; outline: none; }
-body.carousel-ready .carousel-track { display: flex; height: 100%; min-height: 0; transition: transform 480ms ease; }
+body.carousel-ready .carousel { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+body.carousel-ready .carousel-viewport { flex: 1; min-height: 0; min-width: 0; overflow: hidden; overflow: clip; outline: none; }
+body.carousel-ready .carousel-track { display: flex; height: 100%; min-height: 0; transform: translateX(var(--slide-offset, 0%)); transition: transform 480ms ease; }
 body.carousel-ready .slide {
   flex: 0 0 100%;
   width: 100%;
@@ -157,10 +159,9 @@ body.carousel-ready .slide {
   margin: 0;
   border: 0;
   padding: 14px 2px 8px;
-  touch-action: pan-y;
+  touch-action: pan-y pinch-zoom;
   overflow-wrap: anywhere;
 }
-body.carousel-ready .library { margin: 0; border-top: 0; padding-top: 0; }
 body.carousel-ready h1 { font-size: clamp(1.7rem, 3vw, 2.55rem); margin-bottom: 8px; }
 body.carousel-ready .intro { margin-bottom: 12px; }
 body.carousel-ready .listing { padding: 14px 16px; }
@@ -176,7 +177,31 @@ body.carousel-ready .carousel-bar {
 @media (prefers-reduced-motion: reduce) {
   body.carousel-ready .carousel-track { transition: none; }
 }
-@media (max-width: 760px) {
-  body.carousel-ready .carousel-dots button { padding-inline: 8px; }
+@media (max-width: 760px), (max-height: 480px) {
+  body.carousel-ready { height: auto; max-height: none; min-height: 100dvh; overflow: visible; }
   body.carousel-ready .stage { width: calc(100% - 20px); }
+  body.carousel-ready .carousel-viewport { overflow: visible; }
+  body.carousel-ready .carousel-track { display: block; height: auto; transform: none; }
+  body.carousel-ready .slide { height: auto; max-height: none; overflow: visible; padding: 16px 2px 20px; }
+  body.carousel-ready .slide, .slide > .library { scroll-margin-top: 4.5rem; }
+  body.carousel-ready .slide[aria-hidden="true"] { display: none; }
+  body.carousel-ready .carousel-bar {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    display: grid;
+    grid-template-columns: 44px minmax(0, 1fr) 44px;
+    gap: 6px;
+    padding-block: 8px;
+    background: var(--bg);
+    border-bottom: 1px solid var(--line);
+  }
+  .carousel-dots { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .carousel-bar button { min-width: 0; min-height: 44px; padding-inline: 4px; }
+  .carousel-bar > button { font: .75rem/1.3 var(--mono); overflow-wrap: anywhere; }
+}
+@media (max-width: 480px) {
+  .carousel-dots { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  body.carousel-ready .slide, .slide > .library { scroll-margin-top: 7.5rem; }
+  nav { gap: 8px; }
 }
