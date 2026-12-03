@@ -6,8 +6,8 @@
   <meta name="theme-color" content="#0c0b09">
   <meta name="description" content="FederalKey auditing and consulting for security, compliance, managed IT and technology projects.">
   <title>Auditing and Consulting · FederalKey Market</title>
-  <link rel="stylesheet" href="/market.css?v=5">
-  <script src="/market.js?v=5" defer></script>
+  <link rel="stylesheet" href="/market.css?v=6">
+  <script src="/market.js?v=6" defer></script>
   <script src="/market-quotes.js?v=1" defer></script>
 </head>
 <body>
@@ -34,6 +34,11 @@
   </aside>
   <main class="wrap stage" id="overview">
     <div class="carousel" id="market-carousel">
+      <div class="carousel-bar" id="carousel-bar">
+        <button type="button" class="plain" id="carousel-prev" aria-label="Previous section">Prev</button>
+        <div class="carousel-dots" id="carousel-dots" role="tablist" aria-label="Market sections"></div>
+        <button type="button" class="plain" id="carousel-next" aria-label="Next section">Next</button>
+      </div>
       <div class="carousel-viewport" id="carousel-viewport" tabindex="0">
         <div class="carousel-track" id="carousel-track">
     <section class="slide" id="catalog" aria-labelledby="services-title">
@@ -42,16 +47,16 @@
       <p class="intro">Security, compliance and technology services for the systems your organization depends on.</p>
       <div class="listings" id="catalog-list"><p role="status">Loading services…</p></div>
       <noscript>Enable JavaScript to load current prices and add a service to your cart.</noscript>
-    </section>
-    <section class="slide library scope" id="practice" aria-labelledby="practice-title">
-      <h2 id="practice-title">Areas of practice</h2>
-      <div class="practice-grid">
-        <div><h3>Identity and physical access</h3><p>Access provisioning, virtual and physical smart cards, PKI and physical access control systems.</p></div>
-        <div><h3>IT and application security</h3><p>Managed IT and security, network operations, and full-stack web development.</p></div>
-        <div><h3>Industrial and clinical systems</h3><p>Manufacturing operations and execution systems, energy infrastructure, and clinical applications and biomedical devices.</p></div>
-        <div><h3>Compliance and defense contracting</h3><p>FIPS, PCI DSS, SOX, GDPR, GLBA, NERC CIP, NIST, ISO/IEC 27000 and 27001, ITAR, ICS/OT, CMMC and FedRAMP.</p></div>
-      </div>
-      <a href="https://federalkey.org/">More about FederalKey</a>
+      <section class="library scope" id="practice" aria-labelledby="practice-title">
+        <h2 id="practice-title">Areas of practice</h2>
+        <div class="practice-grid">
+          <div><h3>Identity and physical access</h3><p>Access provisioning, virtual and physical smart cards, PKI and physical access control systems.</p></div>
+          <div><h3>IT and application security</h3><p>Managed IT and security, network operations, and full-stack web development.</p></div>
+          <div><h3>Industrial and clinical systems</h3><p>Manufacturing operations and execution systems, energy infrastructure, and clinical applications and biomedical devices.</p></div>
+          <div><h3>Compliance and defense contracting</h3><p>FIPS, PCI DSS, SOX, GDPR, GLBA, NERC CIP, NIST, ISO/IEC 27000 and 27001, ITAR, ICS/OT, CMMC and FedRAMP.</p></div>
+        </div>
+        <a href="https://federalkey.org/">More about FederalKey</a>
+      </section>
     </section>
     <section class="slide library" id="templates" aria-labelledby="templates-title">
       <h2 id="templates-title">Report templates</h2>
@@ -75,17 +80,17 @@
         <li><a href="/market-reports/cmmc.docx" download>CMMC<span aria-hidden="true">↓</span></a></li>
         <li><a href="/market-reports/fedramp.docx" download>FedRAMP<span aria-hidden="true">↓</span></a></li>
       </ul>
-    </section>
-    <section class="slide library" id="executive-reports" aria-labelledby="executive-reports-title">
-      <p class="kicker">Nightly · 8:00 PM ET</p>
-      <h2 id="executive-reports-title">Market Executive Summary Reports</h2>
-      <p id="executive-reports-teaser">A daily executive summary of BTC, ETH, Zcash, MSTR and MSTR derivatives, and the MSTC ETF. Published nightly at 8:00 PM Eastern Time. An active subscription opens the latest report and the archive of previous nights.</p>
-      <div class="access-box" id="reports-access">
-        <p id="reports-status" role="status">Checking your Globe session…</p>
-        <a class="action" id="reports-sign-in" href="/?signin=market-reports" hidden>Sign in to subscribe</a>
-        <button class="action" type="button" id="reports-subscribe" hidden>Subscribe</button>
-      </div>
-      <ol class="report-list" id="report-list" hidden></ol>
+      <section class="library" id="executive-reports" aria-labelledby="executive-reports-title">
+        <p class="kicker">Nightly · 8:00 PM ET</p>
+        <h2 id="executive-reports-title">Market Executive Summary Reports</h2>
+        <p id="executive-reports-teaser">A daily executive summary of BTC, ETH, Zcash, MSTR and MSTR derivatives, and the MSTC ETF. Published nightly at 8:00 PM Eastern Time. An active subscription opens the latest report and the archive of previous nights.</p>
+        <div class="access-box" id="reports-access">
+          <p id="reports-status" role="status">Checking your Globe session…</p>
+          <a class="action" id="reports-sign-in" href="/?signin=market-reports" hidden>Sign in to subscribe</a>
+          <button class="action" type="button" id="reports-subscribe" hidden>Subscribe</button>
+        </div>
+        <ol class="report-list" id="report-list" hidden></ol>
+      </section>
     </section>
     <section class="slide library" id="hardware" aria-labelledby="hardware-title">
       <p class="kicker">Cards, readers, drones, services</p>
@@ -105,11 +110,6 @@
       </div>
     </section>
         </div>
-      </div>
-      <div class="carousel-bar">
-        <button type="button" class="plain" id="carousel-prev" aria-label="Previous section">Prev</button>
-        <div class="carousel-dots" id="carousel-dots" role="tablist" aria-label="Market sections"></div>
-        <button type="button" class="plain" id="carousel-next" aria-label="Next section">Next</button>
       </div>
       <p class="sr-only" id="carousel-status" aria-live="polite"></p>
     </div>

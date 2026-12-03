@@ -24,6 +24,7 @@
   let ordersLoaded = false;
   let ordersBusy = false;
   let nextOrder = null;
+  let reportsRequest = 0;
   const fulfillment = { received: "Order received", in_progress: "In progress", completed: "Completed", canceled: "Canceled" };
 
   function node(tag, text, className) {
@@ -234,6 +235,7 @@
   }
 
   async function loadReports() {
+    const request = ++reportsRequest;
     const status = byId("reports-status");
     const list = byId("report-list");
     const signIn = byId("reports-sign-in");
@@ -250,6 +252,7 @@
       const response = await fetch("/api/market/executive-reports", { credentials: "same-origin", cache: "no-store" });
       if (!response.ok) throw new Error();
       const body = await response.json();
+      if (request !== reportsRequest) return;
       if (typeof body.teaser === "string" && body.teaser) byId("executive-reports-teaser").textContent = body.teaser;
       if (body.access === true && Array.isArray(body.reports)) {
         status.textContent = body.reports.length ? "Your subscription includes the latest report and the archive." : "No reports have been published yet.";
@@ -279,7 +282,7 @@
           ? "Globe could not check your session. Reload to try again."
           : "Sign in to subscribe. The report archive stays closed until then.";
     } catch {
-      status.textContent = "Reports could not load. Reload to try again.";
+      if (request === reportsRequest) status.textContent = "Reports could not load. Reload to try again.";
     }
   }
 
@@ -578,23 +581,24 @@
     const root = byId("market-carousel");
     const viewport = byId("carousel-viewport");
     const track = byId("carousel-track");
+    const bar = byId("carousel-bar");
     const dotList = byId("carousel-dots");
     const status = byId("carousel-status");
-    const slides = [...root.querySelectorAll(".slide")];
+    const slides = [...track.children];
     const labels = {
-      catalog: "Auditing",
-      practice: "Practice",
-      templates: "Templates",
-      "executive-reports": "Reports",
+      catalog: "Auditing & Practice",
+      templates: "Templates & Reports",
       hardware: "Hardware",
       orders: "Orders",
     };
     if (!slides.length) return { sync() {} };
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const pageScroll = window.matchMedia("(max-width: 760px), (max-height: 480px)");
     let index = 0;
     let timer = 0;
     let hover = false;
     let focusInside = false;
+    let engaged = false;
     let swiped = false;
     document.body.classList.add("carousel-ready");
     slides.forEach((slide, i) => {
@@ -611,7 +615,7 @@
       slide.setAttribute("aria-labelledby", tab.id);
     });
     function held() {
-      return hover || focusInside || dialog.open;
+      return hover || focusInside || engaged || dialog.open;
     }
     function arm() {
       window.clearInterval(timer);
@@ -619,9 +623,9 @@
       if (reduce || held()) return;
       timer = window.setInterval(() => show(index + 1, false), 8000);
     }
-    function show(next, user) {
+    function show(next, user, target) {
       index = (next + slides.length) % slides.length;
-      track.style.transform = "translateX(" + (-index * 100) + "%)";
+      track.style.setProperty("--slide-offset", (-index * 100) + "%");
       slides.forEach((slide, i) => {
         const on = i === index;
         slide.inert = !on;
@@ -631,17 +635,38 @@
         tab.tabIndex = on ? 0 : -1;
       });
       const slide = slides[index];
-      if (user) slide.scrollTop = 0;
-      if (user && slide.id && location.hash !== "#" + slide.id) {
-        history.replaceState(null, "", location.pathname + location.search + "#" + slide.id);
+      if (user || target) engaged = true;
+      if (user) {
+        const hash = "#" + (target || slide).id;
+        if (location.hash !== hash) history.replaceState(null, "", location.pathname + location.search + hash);
         status.textContent = (labels[slide.id] || "Section") + ".";
+      }
+      if (target && target !== slide) {
+        const top = target.getBoundingClientRect().top;
+        if (pageScroll.matches) {
+          window.scrollBy(0, top - bar.offsetHeight - 8);
+        } else {
+          slide.scrollTop += top - slide.getBoundingClientRect().top - 8;
+        }
+      } else if (user || target) {
+        slide.scrollTop = 0;
+        if (pageScroll.matches && root.getBoundingClientRect().top < 0) root.scrollIntoView({ block: "start" });
+      }
+      if (user && target) {
+        target.tabIndex = -1;
+        target.focus({ preventScroll: true });
       }
       arm();
     }
+    function showHash(hash, user) {
+      const target = byId(hash.slice(1));
+      const found = slides.indexOf(target?.closest(".slide"));
+      if (found < 0) return false;
+      show(found, user, target);
+      return true;
+    }
     function sync() {
-      const id = location.hash.replace(/^#/, "");
-      const found = slides.findIndex((slide) => slide.id === id);
-      if (found >= 0) show(found, false);
+      return showHash(location.hash, false);
     }
     byId("carousel-prev").addEventListener("click", () => show(index - 1, true));
     byId("carousel-next").addEventListener("click", () => show(index + 1, true));
@@ -660,12 +685,19 @@
       if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
       event.preventDefault();
       show(index + (event.key === "ArrowRight" ? 1 : -1), true);
+      if (event.target.matches("[role=tab]")) dotList.children[index].focus({ preventScroll: true });
     });
     let startX = 0;
     let startY = 0;
     let tracking = false;
+    document.addEventListener("pointerdown", () => { swiped = false; }, true);
     viewport.addEventListener("pointerdown", (event) => {
+      if (!event.isPrimary) { tracking = false; return; }
       if (event.pointerType === "mouse" && event.button !== 0) return;
+      if (event.pointerType !== "mouse" && !engaged) {
+        engaged = true;
+        arm();
+      }
       tracking = true;
       startX = event.clientX;
       startY = event.clientY;
@@ -688,17 +720,13 @@
         return;
       }
       const link = event.target.closest && event.target.closest("a[href^='#']");
-      if (!link) return;
-      const found = slides.findIndex((slide) => slide.id === link.getAttribute("href").slice(1));
-      if (found < 0) return;
-      event.preventDefault();
-      show(found, true);
+      if (!link || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      if (showHash(link.getAttribute("href"), true)) event.preventDefault();
     }, true);
     window.addEventListener("hashchange", sync);
     const watchDialog = new MutationObserver(() => arm());
     watchDialog.observe(dialog, { attributes: true, attributeFilter: ["open"] });
-    const found = slides.findIndex((slide) => slide.id === location.hash.replace(/^#/, ""));
-    show(found >= 0 ? found : 0, false);
+    if (!sync()) show(0, false);
     return { sync };
   }
 
