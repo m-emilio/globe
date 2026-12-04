@@ -12,18 +12,7 @@
 </head>
 <body>
   <a class="skip" href="#catalog">Skip to services</a>
-  <header>
-    <div class="wrap top">
-      <a class="brand" href="/market" aria-label="FederalKey Market"><strong>FederalKey</strong><span>Market</span></a>
-      <nav aria-label="Market navigation">
-        <a href="/">Globe</a>
-        <a href="#executive-reports">Reports</a>
-        <a href="#hardware">Hardware</a>
-        <a href="#orders">Orders</a>
-        <button type="button" id="open-cart" aria-haspopup="dialog" aria-controls="cart">Cart (<span id="count">0</span>)</button>
-      </nav>
-    </div>
-  </header>
+  <noscript><a href="/">Globe</a></noscript>
   <aside class="crypto-bar" aria-label="Cryptocurrency prices in US dollars">
     <div class="wrap quotes">
       <span>BTC <b id="quote-btc">—</b></span>
@@ -35,6 +24,7 @@
   <main class="wrap stage" id="overview">
     <div class="carousel" id="market-carousel">
       <div class="carousel-bar" id="carousel-bar">
+        <a class="brand" href="/market" aria-label="FederalKey Market"><strong>FederalKey</strong><span>Market</span></a>
         <details class="catalog-menu" id="catalog-menu">
           <summary id="catalog-menu-toggle" aria-describedby="catalog-current">
             <span class="hamburger" aria-hidden="true"></span>
@@ -49,6 +39,8 @@
           </div>
         </details>
         <span class="catalog-current" id="catalog-current">Auditing &amp; Practice</span>
+        <a href="/">Globe</a>
+        <button type="button" id="open-cart" aria-haspopup="dialog" aria-controls="cart">Cart (<span id="count">0</span>)</button>
       </div>
       <div class="carousel-viewport" id="carousel-viewport" tabindex="0">
         <div class="carousel-track" id="carousel-track">
