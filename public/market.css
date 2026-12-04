@@ -32,8 +32,8 @@ a:hover { color: white; }
 button { cursor: pointer; font: inherit; }
 button:disabled { cursor: wait; opacity: .65; }
 a:focus-visible, button:focus-visible, summary:focus-visible { outline: 3px solid var(--gold); outline-offset: 3px; }
-.brand { gap: 12px; text-decoration: none; font: 600 1.15rem var(--mono); color: var(--gold); letter-spacing: -.04em; }
-.brand span { font: 400 .78rem var(--mono); border-left: 1px solid var(--line); padding-left: 12px; color: var(--muted); letter-spacing: .08em; text-transform: uppercase; }
+.brand { gap: 12px; text-decoration: none; font-size: 1.12em; color: var(--gold); letter-spacing: -.04em; }
+.brand span { font-size: .8em; border-left: 1px solid var(--line); padding-left: 12px; color: var(--muted); letter-spacing: .08em; text-transform: uppercase; }
 nav { gap: 22px; font: .82rem var(--mono); }
 nav a { color: var(--muted); text-decoration: none; padding-block: 12px; }
 nav a:hover { color: var(--ink); }
@@ -107,8 +107,6 @@ dialog .action, #retry-order, #dismiss-order { width: 100%; margin-top: 14px; }
   .wrap { width: calc(100% - 28px); }
   .top { min-height: 64px; gap: 8px; flex-wrap: wrap; padding-block: 10px; }
   nav { gap: 14px; font-size: .75rem; flex-wrap: wrap; }
-  .brand { gap: 8px; font-size: 1.02rem; }
-  .brand span { padding-left: 8px; font-size: .68rem; }
   .quotes { justify-content: space-between; column-gap: 8px; }
   .quotes small { flex-basis: 100%; margin: 0; }
   .listings, .practice-grid { grid-template-columns: minmax(0, 1fr); }
@@ -117,9 +115,9 @@ dialog .action, #retry-order, #dismiss-order { width: 100%; margin-top: 14px; }
 @media (max-width: 405px) { .brand span { display: none; } }
 @media (max-width: 350px) { .downloads { grid-template-columns: 1fr; } .quotes { font-size: .7rem; } }
 
-.carousel-bar { display: none; }
+.carousel-bar { display: none; font: 500 clamp(.875rem, .82rem + .28vw, 1.0625rem)/1.4 var(--sans); }
 .slide > .library { margin: clamp(24px, 4vw, 40px) 0 0; padding-top: clamp(16px, 3vw, 24px); }
-.catalog-menu { position: relative; max-width: 100%; margin: 0; border: 0; }
+.catalog-menu { max-width: 100%; margin: 0; border: 0; }
 .catalog-menu summary {
   display: flex;
   align-items: center;
@@ -129,7 +127,7 @@ dialog .action, #retry-order, #dismiss-order { width: 100%; margin-top: 14px; }
   border: 1px solid var(--line);
   border-radius: 999px;
   color: var(--ink);
-  font: 600 .82rem/1.3 var(--mono);
+  font: inherit;
   list-style: none;
   overflow-wrap: anywhere;
 }
@@ -148,12 +146,12 @@ dialog .action, #retry-order, #dismiss-order { width: 100%; margin-top: 14px; }
   inset: 3px 0 auto;
   border-top: 2px solid currentColor;
 }
-.catalog-current { flex: 1; min-width: 0; color: var(--muted); font: .78rem/1.4 var(--mono); overflow-wrap: anywhere; }
+.catalog-current { flex: 1 0 max-content; max-width: 100%; color: var(--muted); overflow-wrap: anywhere; }
 .catalog-menu-panel {
   position: absolute;
   inset-block-start: calc(100% + 6px);
   inset-inline-start: 0;
-  width: min(19rem, calc(100vw - 24px));
+  width: min(19rem, 100%);
   max-height: min(20rem, 55dvh, var(--catalog-menu-space, 100dvh));
   overflow-y: auto;
   overscroll-behavior-y: contain;
@@ -173,7 +171,6 @@ dialog .action, #retry-order, #dismiss-order { width: 100%; margin-top: 14px; }
 .catalog-menu-panel button {
   min-width: 0;
   min-height: 44px;
-  font: 600 .78rem/1.35 var(--mono);
   overflow-wrap: anywhere;
 }
 .catalog-menu-tabs button {
