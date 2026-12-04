@@ -592,7 +592,7 @@
     const labels = {
       catalog: "Auditing & Practice",
       templates: "Templates & Reports",
-      hardware: "Hardware",
+      hardware: "Hardware & Software",
       orders: "Orders",
     };
     if (!slides.length) return { sync() {} };
