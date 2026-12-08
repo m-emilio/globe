@@ -48,7 +48,6 @@ import {
   parseAndValidatePublicKey,
   saveKvAdmins,
   type KvAdminEntry,
-  rateLimitDurable,
   setUserTransitPaid,
   setUserUnlimitedKeys,
   setUserMarketReportAccess,
@@ -65,6 +64,7 @@ import {
   type BillingEnv,
 } from "./billing";
 import { resolveReportsPriceId } from "./marketSubscription";
+import { enforceSensitiveLimit } from "./sensitiveRateLimit";
 import {
   adminReadHardware,
   adminReadReports,
@@ -519,17 +519,31 @@ async function authorizeAdminSession(
   return { ok: true, user: session.user, sessionId: session.sessionId };
 }
 
-// The session and request rate limit both come from the normal Worker path.
+// IP rate limits for /api/admin/* and /admin/* are applied in the Worker fetch
+// handler (ADMIN_LIMITER, fail closed) before this gate runs.
 async function requireAdminSession(
   request: Request,
   env: AdminEnv,
   applySecurityHeaders?: SecurityHeadersFn,
 ): Promise<AdminGate> {
-  const limited = await rateLimitDurable(
-    env, `admin:${clientIp(request)}`, 30, 60_000, applySecurityHeaders,
-  );
-  if (limited) return { ok: false, response: limited };
   return authorizeAdminSession(request, env, await getSessionUser(request, env), applySecurityHeaders);
+}
+
+/** Tighter per-account cap for expensive or privilege-changing admin actions. */
+function limitPrivilegedAction(
+  request: Request,
+  env: AdminEnv,
+  action: string,
+  accountId: string,
+  applySecurityHeaders?: SecurityHeadersFn,
+): Promise<Response | null> {
+  return enforceSensitiveLimit(
+    request,
+    env,
+    "ELEVATE_LIMITER",
+    ["priv", action, accountId],
+    applySecurityHeaders,
+  );
 }
 
 /**
@@ -613,7 +627,7 @@ export async function adminPurpleTeamRecon(
     if (url.searchParams.get("monitor") === "1") {
       const domain = normalizeReconDomain(input);
       if (!domain) return json({ error: "invalid_domain" }, { status: 400 }, applySecurityHeaders);
-      const limited = await rateLimitDurable(env, "purple:recon:" + gate.user.id, 6, 60_000, applySecurityHeaders);
+      const limited = await limitPrivilegedAction(request, env, "recon", gate.user.id, applySecurityHeaders);
       if (limited) return limited;
       try {
         const results = await lookupPublicRecon(domain);
@@ -713,7 +727,7 @@ export async function adminPurpleTeamRecon(
   const wantOffense = offenseOptions.osint || offenseOptions.buckets || offenseOptions.portals || offenseOptions.jsscan;
   const address = parseReconAddress(input);
   if (address) {
-    const limited = await rateLimitDurable(env, "purple:recon:" + gate.user.id, 6, 60_000, applySecurityHeaders);
+    const limited = await limitPrivilegedAction(request, env, "recon", gate.user.id, applySecurityHeaders);
     if (limited) return limited;
     const ipResults = await lookupIpRecon(address);
     const unavailable = address.isPublic && !ipResults.routing && ipResults.names === null;
@@ -733,7 +747,7 @@ export async function adminPurpleTeamRecon(
   if (selectorInput && (!selector || (selector + "._domainkey." + domain).length > 253)) {
     return render({ domain, notice: "Enter one DKIM selector label, such as selector1.", status: 400 });
   }
-  const limited = await rateLimitDurable(env, "purple:recon:" + gate.user.id, 6, 60_000, applySecurityHeaders);
+  const limited = await limitPrivilegedAction(request, env, "recon", gate.user.id, applySecurityHeaders);
   if (limited) return limited;
 
   const results = await lookupPublicRecon(domain);
@@ -888,7 +902,7 @@ export async function adminSecurityOperations(
     return error instanceof BodyLimitError ? bodyTooLargeResponse(applySecurityHeaders)
       : json({ error: "invalid_form" }, { status: 400 }, applySecurityHeaders);
   }
-  const limited = await rateLimitDurable(env, "purple:operations:" + gate.user.id, 8, 60_000, applySecurityHeaders);
+  const limited = await limitPrivilegedAction(request, env, "ops", gate.user.id, applySecurityHeaders);
   if (limited) return limited;
   const tool = fields.get("tool");
   const runId = crypto.randomUUID();
@@ -1202,7 +1216,7 @@ export async function adminSessionContainment(
   if (request.headers.get("origin") !== new URL(request.url).origin) return send({ error: "same_origin_required" }, 403);
   const gate = await requireAdminMutation(request, env, applySecurityHeaders);
   if (!gate.ok) return gate.response;
-  const limited = await rateLimitDurable(env, "purple:containment:" + gate.user.id, 12, 60_000, applySecurityHeaders);
+  const limited = await limitPrivilegedAction(request, env, "contain", gate.user.id, applySecurityHeaders);
   if (limited) return limited;
   if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get("content-type") ?? "")) {
     return send({ error: "json_required" }, 415);
@@ -1700,6 +1714,15 @@ export async function adminElevateChallenge(
   );
   if (fingerprintDenied) return fingerprintDenied;
 
+  const limited = await limitPrivilegedAction(
+    request,
+    env,
+    "elevate",
+    gate.user.id,
+    applySecurityHeaders,
+  );
+  if (limited) return limited;
+
   const challengeId = randomHex(16);
   const nonce = randomHex(16);
   const expiresAtMs = Date.now() + ELEV_CHALLENGE_TTL_SEC * 1000;
@@ -1772,11 +1795,11 @@ export async function adminElevate(
     );
   }
 
-  const limited = await rateLimitDurable(
+  const limited = await limitPrivilegedAction(
+    request,
     env,
-    `admin:elevate:${gate.user.id}`,
-    8,
-    60_000,
+    "elevate",
+    gate.user.id,
     applySecurityHeaders,
   );
   if (limited) return limited;
@@ -2474,11 +2497,11 @@ export async function adminClaimStripeUsers(
 ): Promise<Response> {
   const gate = await requireAdminMutation(request, env, applySecurityHeaders);
   if (!gate.ok) return gate.response;
-  const limited = await rateLimitDurable(
+  const limited = await limitPrivilegedAction(
+    request,
     env,
-    "admin:claim-stripe-all",
-    3,
-    10 * 60_000,
+    "claim-all",
+    gate.user.id,
     applySecurityHeaders,
   );
   if (limited) return limited;
@@ -2634,15 +2657,6 @@ export async function adminListUsers(
     );
   }
 
-  const limited = await rateLimitDurable(
-    env,
-    `admin:list-users:${gate.user.id}`,
-    40,
-    60_000,
-    applySecurityHeaders,
-  );
-  if (limited) return limited;
-
   const url = new URL(request.url);
   let body: {
     limit?: number;
@@ -2795,11 +2809,11 @@ export async function adminDeleteUser(
   const gate = await requireAdminMutation(request, env, applySecurityHeaders);
   if (!gate.ok) return gate.response;
 
-  const limited = await rateLimitDurable(
+  const limited = await limitPrivilegedAction(
+    request,
     env,
-    `admin:delete-user:${gate.user.id}`,
-    20,
-    60_000,
+    "delete",
+    gate.user.id,
     applySecurityHeaders,
   );
   if (limited) return limited;
@@ -2980,11 +2994,11 @@ async function manageAdminsGate(
     return { ok: false, response: json({ error: "kv_missing" }, { status: 503 }, applySecurityHeaders) };
   }
   if (request.method !== "GET" && request.method !== "HEAD") {
-    const limited = await rateLimitDurable(
+    const limited = await limitPrivilegedAction(
+      request,
       env,
-      `admin:manage-admins:${gate.user.id}`,
-      20,
-      60_000,
+      "admins",
+      gate.user.id,
       applySecurityHeaders,
     );
     if (limited) return { ok: false, response: limited };

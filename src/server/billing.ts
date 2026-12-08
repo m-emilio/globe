@@ -39,6 +39,7 @@ import {
   bodyTooLargeResponse,
   type AuthEnv,
 } from "./auth";
+import { enforceSensitiveLimit } from "./sensitiveRateLimit";
 
 const DEFAULT_PAYMENT_LINK_URL =
   "https://buy.stripe.com/fZubJ2aGpgzr0sX0gW0oM00";
@@ -205,6 +206,22 @@ function paymentSessionKey(sessionId: string) {
   return `payment:session:${sessionId}`;
 }
 
+/** Payment grants share the auth limiter (10/60s per action and IP) and fail closed. */
+function limitPaymentGrant(
+  request: Request,
+  env: BillingEnv,
+  action: string,
+  applySecurityHeaders?: SecurityHeadersFn,
+): Promise<Response | null> {
+  return enforceSensitiveLimit(
+    request,
+    env,
+    "AUTH_LIMITER",
+    ["billing", action],
+    applySecurityHeaders,
+  );
+}
+
 function claimedSessionKey(sessionId: string) {
   return `${CLAIMED_SESSION_PREFIX}${sessionId}`;
 }
@@ -218,13 +235,7 @@ export async function getPaymentLink(
   env: BillingEnv,
   applySecurityHeaders?: SecurityHeadersFn,
 ): Promise<Response> {
-  const limited = await rateLimitDurable(
-    env,
-    `billing:link:${clientIp(request)}`,
-    20,
-    60_000,
-    applySecurityHeaders,
-  );
+  const limited = await limitPaymentGrant(request, env, "link", applySecurityHeaders);
   if (limited) return limited;
 
   const session = await getSessionUser(request, env);
@@ -521,13 +532,7 @@ export async function claimCheckoutSession(
   env: BillingEnv,
   applySecurityHeaders?: SecurityHeadersFn,
 ): Promise<Response> {
-  const limited = await rateLimitDurable(
-    env,
-    `billing:claim:${clientIp(request)}`,
-    10,
-    60_000,
-    applySecurityHeaders,
-  );
+  const limited = await limitPaymentGrant(request, env, "claim", applySecurityHeaders);
   if (limited) return limited;
 
   if (!env.BILLING_KV) {
@@ -1039,13 +1044,7 @@ export async function createMarketCheckout(
   env: BillingEnv,
   applySecurityHeaders?: SecurityHeadersFn,
 ): Promise<Response> {
-  const limited = await rateLimitDurable(
-    env,
-    `billing:market-checkout:${clientIp(request)}`,
-    10,
-    60_000,
-    applySecurityHeaders,
-  );
+  const limited = await limitPaymentGrant(request, env, "market-checkout", applySecurityHeaders);
   if (limited) return limited;
 
   const origin = marketOrigin(request);
@@ -1229,7 +1228,7 @@ export async function createHardwareCheckout(
   env: BillingEnv,
   applySecurityHeaders?: SecurityHeadersFn,
 ): Promise<Response> {
-  const limited = await rateLimitDurable(env, `billing:hardware-checkout:${clientIp(request)}`, 10, 60_000, applySecurityHeaders);
+  const limited = await limitPaymentGrant(request, env, "hardware-checkout", applySecurityHeaders);
   if (limited) return limited;
   const origin = marketOrigin(request);
   if (!origin) return json({ error: "origin_rejected", message: "Checkout is only available on Globe." }, { status: 403 }, applySecurityHeaders);
@@ -1293,7 +1292,7 @@ export async function createMarketReportsCheckout(
   env: BillingEnv,
   applySecurityHeaders?: SecurityHeadersFn,
 ): Promise<Response> {
-  const limited = await rateLimitDurable(env, `billing:reports-checkout:${clientIp(request)}`, 10, 60_000, applySecurityHeaders);
+  const limited = await limitPaymentGrant(request, env, "reports-checkout", applySecurityHeaders);
   if (limited) return limited;
   const origin = marketOrigin(request);
   if (!origin) return json({ error: "origin_rejected", message: "Checkout is only available on Globe." }, { status: 403 }, applySecurityHeaders);
@@ -1337,7 +1336,7 @@ export async function claimMarketReportsCheckout(
   env: BillingEnv,
   applySecurityHeaders?: SecurityHeadersFn,
 ): Promise<Response> {
-  const limited = await rateLimitDurable(env, `billing:reports-claim:${clientIp(request)}`, 20, 60_000, applySecurityHeaders);
+  const limited = await limitPaymentGrant(request, env, "reports-claim", applySecurityHeaders);
   if (limited) return limited;
   const auth = await getSessionUser(request, env);
   if (!auth) return json({ error: "login_required" }, { status: 401 }, applySecurityHeaders);
