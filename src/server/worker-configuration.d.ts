@@ -60,6 +60,21 @@ declare namespace Cloudflare {
 		GITHUB_SEARCH_TOKEN?: string;
 		/** KV for auth users/sessions, entitlements, and catalog */
 		BILLING_KV: KVNamespace;
+		/**
+		 * Credential and payment-grant routes.
+		 * 10 requests / 60 seconds per key, per Cloudflare location.
+		 */
+		AUTH_LIMITER: RateLimit;
+		/**
+		 * Admin and purple-team routes.
+		 * 30 requests / 60 seconds per key, per Cloudflare location.
+		 */
+		ADMIN_LIMITER: RateLimit;
+		/**
+		 * Privilege step-up and other tight admin mutations.
+		 * 8 requests / 60 seconds per key, per Cloudflare location.
+		 */
+		ELEVATE_LIMITER: RateLimit;
 		/** Static assets (public/) — used when run_worker_first is true */
 		ASSETS: Fetcher;
 	}

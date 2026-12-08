@@ -92,6 +92,24 @@ Used for users, sessions, challenges, and optional payment records.
 | `POST /api/auth/logout` | Clear session |
 | `GET /api/auth/me` | Current user + `sessionToken` echo |
 
+### Rate limits
+
+This Worker is served on `*.workers.dev`, so zone WAF and rate-limit rules do not apply. Credential, admin, and payment-grant routes use the [Workers Rate Limiting binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/). Counters are per Cloudflare location and approximate. Keys use `CF-Connecting-IP` (never `X-Forwarded-For`), plus the route and, for privileged admin actions, the account id.
+
+| Binding | Limit | Period | Routes |
+|---------|------:|-------:|--------|
+| `AUTH_LIMITER` (`namespace_id` `71001`) | 10 | 60s | `POST /api/auth/register`, `/challenge`, `/login` (OpenPGP, ML-DSA, and lab share a phase key), `/adopt-token`, `/logout`, and other `/api/auth/*` except `GET /api/auth/me`. Also payment-link, checkout, and claim POSTs. |
+| `ADMIN_LIMITER` (`namespace_id` `71002`) | 30 | 60s | `/api/admin/*` and `/admin/*` (purple team and red team), keyed by IP. |
+| `ELEVATE_LIMITER` (`namespace_id` `71003`) | 8 | 60s | `POST /api/admin/elevate` and `/api/admin/elevate-challenge` (IP key, plus a per-account key). Recon, operations, containment, delete-user, admin membership changes, and the Stripe claim scan use the same binding with their own per-account keys. The claim scan was previously described as 3 requests per 10 minutes; that counter could be bypassed. It is now 8 requests per 60 seconds per account and IP, per location. |
+
+`GET /api/auth/me` is not on these limiters. The globe polls it, and it does not mint a session.
+
+Over the limit, the response is HTTP 429 with `Retry-After: 60` and `{ "error": "rate_limited" }`. If a limiter binding is missing or `limit()` throws, the route returns HTTP 503 with `Retry-After` and `{ "error": "unavailable" }`. The body does not include binding names, keys, or the underlying error. These routes do not fall open through KV.
+
+Public preview routes (`/api/comtrade-preview`, `/api/comtrade-pulse-preview`, `/api/un-global-preview`, `/api/unodc-hotspots-preview`, `/api/pki-vulns-preview`) keep the in-isolate counter and the `BILLING_KV` fallback. A KV error on those routes still allows the read.
+
+Keep the three `namespace_id` values unique in the Cloudflare account. Bindings that share an id share counters.
+
 ### Admin allowlist (multiple admins)
 
 Admins are OpenPGP keys whose fingerprint is on the server allowlist. The Worker merges three sources (comma-separated, no spaces): the `ADMIN_FINGERPRINT_SECRET` and `ADMIN_FINGERPRINTS_EXTRA` Worker secrets, plus the legacy `ADMIN_FINGERPRINTS` var. Keep fingerprints in secrets only, never in git.

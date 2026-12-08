@@ -13,12 +13,10 @@ import {
   assertNoPrivateKeyMaterial,
   authFingerprintStorageKey,
   authUserStorageKey,
-  clientIp,
   enforceIpKeyLimit,
   issueLoginSession,
   rememberIpKey,
   normalizeFingerprint,
-  rateLimitDurable,
   readJsonBody,
   type AuthEnv,
   type SecurityHeadersFn,
@@ -230,8 +228,6 @@ export async function registerLabUser(
   env: AuthEnv,
   applySecurityHeaders?: SecurityHeadersFn,
 ): Promise<Response> {
-  const limited = await rateLimitDurable(env, `auth:register:${clientIp(request)}`, 5, 60_000, applySecurityHeaders);
-  if (limited) return limited;
   if (!env.BILLING_KV) return json({ error: "kv_missing" }, 503, applySecurityHeaders);
   const read = await readObject(request, applySecurityHeaders);
   if ("error" in read) return read.error;
@@ -292,8 +288,6 @@ export async function createLabChallenge(
   env: AuthEnv,
   applySecurityHeaders?: SecurityHeadersFn,
 ): Promise<Response> {
-  const limited = await rateLimitDurable(env, `auth:challenge:${clientIp(request)}`, 10, 60_000, applySecurityHeaders);
-  if (limited) return limited;
   if (!env.BILLING_KV) return json({ error: "kv_missing" }, 503, applySecurityHeaders);
   const read = await readObject(request, applySecurityHeaders);
   if ("error" in read) return read.error;
@@ -393,8 +387,6 @@ export async function loginLabUser(
   env: AuthEnv,
   applySecurityHeaders?: SecurityHeadersFn,
 ): Promise<Response> {
-  const limited = await rateLimitDurable(env, `auth:login:${clientIp(request)}`, 10, 60_000, applySecurityHeaders);
-  if (limited) return limited;
   if (!env.BILLING_KV) return json({ error: "kv_missing" }, 503, applySecurityHeaders);
   const read = await readObject(request, applySecurityHeaders);
   if ("error" in read) return read.error;

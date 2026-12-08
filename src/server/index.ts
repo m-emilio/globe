@@ -23,6 +23,12 @@ import {
 } from "./auth";
 import { createPqcChallenge, loginPqcUser, registerPqcUser } from "./pqcAuth";
 import { createLabChallenge, loginLabUser, registerLabUser } from "./labAuth";
+import {
+  authLimitAction,
+  enforceSensitiveLimit,
+  isElevatePath,
+  isSensitiveAdminPath,
+} from "./sensitiveRateLimit";
 import { logAuthResponse, type LoginFamily, type LoginPhase } from "./loginLog";
 import { rejectIfAuthBanned } from "./authBan";
 import {
@@ -4721,6 +4727,41 @@ const worker = {
         request,
         await getTransitNearbyPreview(request, url, env),
       );
+    }
+
+    // Credential, admin, and elevation limits. Native binding, fail closed.
+    // Public preview routes above keep their own best-effort limits.
+    const writeSecurityHeaders = (headers: Headers) => applySecurityHeaders(headers, request);
+    const authAction = authLimitAction(url.pathname);
+    if (authAction) {
+      const limited = await enforceSensitiveLimit(
+        request,
+        env,
+        "AUTH_LIMITER",
+        ["auth", authAction],
+        writeSecurityHeaders,
+      );
+      if (limited) return withoutResponseBodyForHead(request, limited);
+    }
+    if (isSensitiveAdminPath(url.pathname)) {
+      const limited = await enforceSensitiveLimit(
+        request,
+        env,
+        "ADMIN_LIMITER",
+        ["admin"],
+        writeSecurityHeaders,
+      );
+      if (limited) return withoutResponseBodyForHead(request, limited);
+    }
+    if (isElevatePath(url.pathname)) {
+      const limited = await enforceSensitiveLimit(
+        request,
+        env,
+        "ELEVATE_LIMITER",
+        ["elevate"],
+        writeSecurityHeaders,
+      );
+      if (limited) return withoutResponseBodyForHead(request, limited);
     }
 
     // --- Auth (OpenPGP challenge–response + HttpOnly session cookie) ---
