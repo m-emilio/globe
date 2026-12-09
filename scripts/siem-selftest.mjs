@@ -1,0 +1,96 @@
+// Parser, detection rules, and ingest normalization. No network and no Durable Object.
+import { build } from "esbuild";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const dir = mkdtempSync(join(tmpdir(), "siem-selftest-"));
+try {
+  const outfile = join(dir, "siem.mjs");
+  await build({
+    entryPoints: ["src/server/siemRules.ts"],
+    bundle: true,
+    format: "esm",
+    platform: "node",
+    outfile,
+    logLevel: "silent",
+  });
+  const rules = await import(pathToFileURL(outfile).href);
+  const eventFile = join(dir, "event.mjs");
+  await build({
+    entryPoints: ["src/server/siemEvent.ts"],
+    bundle: true,
+    format: "esm",
+    platform: "node",
+    outfile: eventFile,
+    logLevel: "silent",
+  });
+  const events = await import(pathToFileURL(eventFile).href);
+  const queryFile = join(dir, "query.mjs");
+  await build({
+    entryPoints: ["src/server/siemQuery.ts"],
+    bundle: true,
+    format: "esm",
+    platform: "node",
+    outfile: queryFile,
+    logLevel: "silent",
+  });
+  const query = await import(pathToFileURL(queryFile).href);
+
+  const parsed = query.parseSiemQuery('category:auth outcome:fail country:RU "failed login"');
+  assert.deepEqual(parsed.errors, []);
+  assert.equal(parsed.fields.length, 3);
+  assert.equal(parsed.fields[0].field, "category");
+  assert.equal(parsed.fields[2].value, "RU");
+  assert.deepEqual(parsed.text, ["failed login"]);
+  const bad = query.parseSiemQuery("password:hunter2");
+  assert.equal(bad.fields.length, 0);
+  assert.match(bad.errors[0], /Unknown field/);
+  assert.equal(query.siemColumn("path"), "path");
+  assert.equal(query.escapeLike("100%"), "100\\%");
+
+  const address = "203.0.113.50";
+  const secret = "sk_live_should_not_leak";
+  const stored = events.normalizeSiemEvent({
+    category: "auth",
+    action: "login",
+    outcome: "fail",
+    status: 401,
+    method: "POST",
+    path: "/api/auth/login?token=" + secret + "&next=/" + address,
+    network: address,
+    account: "ab".repeat(32),
+    country: "RU",
+    ua: "chrome",
+    detail: { code: "auth_failed", leak: secret, ip: address },
+  });
+  const dumped = JSON.stringify(stored);
+  assert.equal(dumped.includes(address), false);
+  assert.equal(dumped.includes(secret), false);
+  assert.equal(stored.path, "/api/auth/login");
+  assert.equal(stored.network, "");
+  assert.equal(stored.account, "ab".repeat(32));
+  assert.equal(stored.detail.code, "auth_failed");
+  assert.equal(stored.detail.leak, undefined);
+  assert.equal(events.uaFamily("Mozilla/5.0 Chrome/120.0"), "chrome");
+  assert.equal(events.siemPath("/.env?x=1"), "/.env");
+
+  const base = { count: 0, distinctAccounts: 0, distinctNetworks: 0, priorCountries: [], country: "" };
+  assert.equal(rules.ruleHits("brute_force", { ...base, count: 7 }), false);
+  assert.equal(rules.ruleHits("brute_force", { ...base, count: 8 }), true);
+  assert.equal(rules.ruleHits("credential_stuffing", { ...base, distinctAccounts: 5 }), true);
+  assert.equal(rules.ruleHits("distributed_account", { ...base, distinctNetworks: 3 }), false);
+  assert.equal(rules.ruleHits("admin_new_country", { ...base, priorCountries: [], country: "US" }), false);
+  assert.equal(rules.ruleHits("admin_new_country", { ...base, priorCountries: ["US"], country: "DE" }), true);
+  assert.equal(rules.ruleHits("admin_new_country", { ...base, priorCountries: ["US"], country: "US" }), false);
+  assert.equal(rules.ruleHits("error_spike", { ...base, count: 20 }), true);
+  assert.equal(rules.ruleHits("stripe_signature", { ...base, count: 1 }), true);
+  assert.deepEqual(rules.rulesForEvent({ category: "auth", outcome: "fail", action: "login", status: 401 }).slice(0, 2), ["brute_force", "credential_stuffing"]);
+  assert.equal(rules.SIEM_RULES.length >= 9, true);
+
+  console.log("siem self-test ok");
+} finally {
+  rmSync(dir, { recursive: true, force: true });
+}

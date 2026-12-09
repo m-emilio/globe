@@ -8,6 +8,7 @@
  */
 import { clientIp, type AuthEnv } from "./auth";
 import { noteAuthFailure } from "./authBan";
+import { emitSiem } from "./siemEmit";
 import {
   PQC_LOG_ALG,
   accountHash,
@@ -191,6 +192,20 @@ export async function logAuthResponse(
   } catch {
     // The sign-in response still returns when the log cannot be written.
   }
+  const pepper = readLogPepper(env);
+  emitSiem(env, {
+    source: "auth",
+    category: "auth",
+    severity: response.ok ? "info" : "low",
+    action: phase,
+    outcome: response.ok ? "ok" : "fail",
+    status: response.status,
+    method: request.method,
+    path: new URL(request.url).pathname,
+    network: networkHash(ip, pepper),
+    account,
+    detail: { family: storedFamily, code },
+  });
   if (!response.ok) {
     try {
       await noteAuthFailure(env, ip, code);

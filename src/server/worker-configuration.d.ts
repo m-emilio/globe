@@ -7,6 +7,8 @@ declare namespace Cloudflare {
 		Globe: DurableObjectNamespace<import("./index").Globe>;
 		PURPLE_TEAM_HOSTS: DurableObjectNamespace<import("./index").PurpleTeamHost>;
 		PURPLE_TEAM_DIRECTORY: DurableObjectNamespace<import("./index").PurpleTeamDirectory>;
+		/** Optional https webhook for high-severity SIEM alerts. Off when unset. Never logged. */
+		SIEM_ALERT_WEBHOOK?: string;
 		/** Transit App Public API v4 key (GitHub secret: TRANSIT_PUBLICAPI_V4) */
 		TRANSIT_PUBLICAPI_V4?: string;
 		/** When "1"/"true", transit also requires user.transitPaid (Stripe). Default: login only. */
