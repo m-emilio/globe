@@ -48,7 +48,7 @@
     "test:pqc": "node scripts/pqc-selftest.mjs",
     "test:red": "node scripts/red-team-selftest.mjs",
     "test:red-offense": "node scripts/red-offense-selftest.mjs",
-    "test:blue": "node scripts/blue-team-selftest.mjs",
+    "test:blue": "node scripts/siem-selftest.mjs",
     "test:market": "node scripts/market-selftest.mjs",
     "test:market-desk": "node scripts/market-desk-selftest.mjs",
     "check": "tsc --project src/client && tsc --project src/server && npm run test:market && npm run test:market-desk && npm run test:pqc && npm run test:red && npm run test:red-offense && npm run test:blue && wrangler deploy --dry-run",

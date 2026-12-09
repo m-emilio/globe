@@ -98,9 +98,8 @@ import type { ToolFinding, ToolResult } from "./purpleTeamTools";
 import { operationsPage, type OperationsPageData } from "./securityOperationsPage";
 import { runFeedIsolationDrill, runSessionContainmentDrill } from "./securityOperationsDrills";
 import { detectOperationsAlerts, OPERATIONS_PATH, RECENT_AUDIT_LIMIT, RECENT_LOGIN_LIMIT } from "./securityOperationsModel";
-import { BLUE_TEAM_API } from "./blueTeamModel";
-import { applyBlueTeamAction, loadBlueTeam, renderBlueTeam } from "./blueTeamRoute";
-import { blueTeamJson } from "./blueTeamPage";
+import { siemMutate, siemRead } from "./siemApi";
+import { emitSiem } from "./siemEmit";
 import { PURPLE_TEAM_CSP, PURPLE_TEAM_HTML } from "./purpleTeamHtml";
 import { validSessionReference } from "./sessionContainment";
 import {
@@ -470,9 +469,26 @@ async function writeAudit(env: AdminEnv, entry: AuditEntry) {
       { expirationTtl: AUDIT_TTL_SECONDS },
     );
     await env.BILLING_KV.put(AUDIT_CHAIN_KEY, chain);
+    emitSiem(env, {
+      source: "admin",
+      category: "admin",
+      severity: fields.ok ? "info" : "medium",
+      action: fields.action,
+      outcome: fields.ok ? "ok" : "fail",
+      status: fields.ok ? 200 : 403,
+      network: fields.networkHash,
+      account: fields.adminHash,
+      detail: { note: fields.detail },
+    });
     return key;
   } catch {
-    // Skip the write rather than store a raw network or account.
+    emitSiem(env, {
+      source: "kv",
+      category: "error",
+      severity: "medium",
+      action: "audit_write",
+      outcome: "error",
+    });
   }
 }
 
@@ -800,6 +816,17 @@ async function auditReconRun(
   domain: string,
   saved: boolean,
 ): Promise<void> {
+  emitSiem(env, {
+    source: "recon",
+    category: "recon",
+    severity: "info",
+    action: saved ? "save" : "run",
+    outcome: "ok",
+    path: "/admin/purple-team/recon",
+    network: networkHash(clientIp(request), readLogPepper(env)),
+    account: accountHash(user.fingerprint, readLogPepper(env)),
+    detail: { domain: domain.slice(0, 80) },
+  });
   await writeAudit(env, {
     at: new Date().toISOString(),
     adminUserId: user.id,
@@ -3310,20 +3337,19 @@ export async function adminRemoveAdmin(
 }
 
 /**
- * GET /admin/blue-team — admin console.
- * GET /api/admin/blue-team — signals and sign-in pauses for the admin panel.
- * POST /api/admin/blue-team — pause or lift a peppered network hash. Elevation and Origin required.
+ * Blue Team SIEM. GET is the console and its queries.
+ * POST /api/admin/blue-team/act changes alerts, cases, rules, retention, or a sign-in pause.
  */
 export async function adminBlueTeam(
   request: Request,
   env: AdminEnv & PurpleTeamBindings,
   applySecurityHeaders: SecurityHeadersFn,
-  dispatch: (probe: Request) => Promise<Response>,
 ): Promise<Response> {
   const url = new URL(request.url);
-  const jsonWanted = url.pathname === BLUE_TEAM_API;
   if (request.method === "POST") {
-    if (!jsonWanted) return json({ error: "method_not_allowed" }, { status: 405 }, applySecurityHeaders);
+    if (url.pathname !== "/api/admin/blue-team/act") {
+      return json({ error: "method_not_allowed" }, { status: 405 }, applySecurityHeaders);
+    }
     if (request.headers.get("origin") !== url.origin) {
       return json({ error: "same_origin_required" }, { status: 403 }, applySecurityHeaders);
     }
@@ -3336,50 +3362,41 @@ export async function adminBlueTeam(
     }
     let body: unknown;
     try {
-      body = await readJsonBody(request, 1024);
+      body = await readJsonBody(request, 2048);
     } catch (error) {
       return error instanceof BodyLimitError
         ? bodyTooLargeResponse(applySecurityHeaders)
         : json({ error: "invalid_json" }, { status: 400 }, applySecurityHeaders);
     }
-    const outcome = await applyBlueTeamAction(env, body);
-    if (!outcome.ok) {
-      return json({ error: outcome.error, message: outcome.message }, { status: outcome.status }, applySecurityHeaders);
+    const outcome = await siemMutate(env, body);
+    if (outcome.audit) {
+      await writeAudit(env, {
+        at: new Date().toISOString(),
+        adminUserId: gate.user.id,
+        adminFingerprint: gate.user.fingerprint,
+        action: outcome.audit.action,
+        detail: outcome.audit.detail,
+        ip: clientIp(request),
+        ok: outcome.status < 400,
+      });
     }
-    const auditRecorded = Boolean(await writeAudit(env, {
-      at: new Date().toISOString(),
-      adminUserId: gate.user.id,
-      adminFingerprint: gate.user.fingerprint,
-      action: outcome.auditAction,
-      detail: outcome.detail,
-      ip: clientIp(request),
-      ok: true,
-    }));
-    return json({
-      ok: true,
-      action: outcome.action,
-      minutes: outcome.minutes,
-      auditRecorded,
-    }, { status: 200 }, applySecurityHeaders);
+    return json(outcome.body, { status: outcome.status }, applySecurityHeaders);
   }
   if (request.method !== "GET" && request.method !== "HEAD") {
     return json({ error: "method_not_allowed" }, { status: 405 }, applySecurityHeaders);
   }
   const gate = await requirePurpleTeamSession(request, env, applySecurityHeaders);
   if (!gate.ok) return gate.response;
-  const [logins, audits] = await Promise.all([
-    listLoginAttempts(env, 40, 0).catch(() => null),
-    listPublicAudits(env, 40, false).catch(() => null),
-  ]);
-  const view = await loadBlueTeam({
-    request,
-    env,
-    dispatch,
-    logins,
-    audits,
-    includePosture: !jsonWanted,
-    includeRecon: !jsonWanted,
-  });
-  if (jsonWanted) return json(blueTeamJson(view), { status: 200 }, applySecurityHeaders);
-  return renderBlueTeam(view, applySecurityHeaders);
+  const result = await siemRead(request, env, applySecurityHeaders);
+  if (result.html) return result.html;
+  if (result.csv) {
+    const headers = new Headers({
+      "content-type": "text/csv; charset=utf-8",
+      "content-disposition": "attachment; filename=\"blue-team.csv\"",
+      "cache-control": "private, no-store",
+    });
+    applySecurityHeaders(headers);
+    return new Response(result.csv, { status: 200, headers });
+  }
+  return json(result.body, { status: result.status }, applySecurityHeaders);
 }

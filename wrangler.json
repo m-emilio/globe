@@ -19,6 +19,10 @@
     {
       "tag": "v3",
       "new_sqlite_classes": ["MarketOrderStore"]
+    },
+    {
+      "tag": "v4",
+      "new_sqlite_classes": ["BlueTeamSiem"]
     }
   ],
   "assets": {
@@ -44,8 +48,15 @@
       {
         "name": "PURPLE_TEAM_DIRECTORY",
         "class_name": "PurpleTeamDirectory"
+      },
+      {
+        "name": "BLUE_TEAM_SIEM",
+        "class_name": "BlueTeamSiem"
       }
     ]
+  },
+  "triggers": {
+    "crons": ["*/10 * * * *"]
   },
   "kv_namespaces": [
     {

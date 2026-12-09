@@ -8,11 +8,12 @@
  * When enforceSensitiveLimit (AUTH_LIMITER / ADMIN_LIMITER / ELEVATE_LIMITER)
  * is about to return 429 or 503, call:
  *   void noteLimiterDenial(env, { limiter, status, network: networkHash(ip, readLogPepper(env)) });
- * Pass the peppered hash, never the client address. The same table stores
- * today's KV limiter denials via observeDurableLimit in blueTeamHook.ts.
+ * Pass the peppered hash, never the client address. The access log stores the
+ * denial with that limiter name. Do not pass the client address.
  */
 import { purpleTeamDirectory, type PurpleTeamBindings } from "./purpleTeamDirectory";
 import { networkHash, readLogPepper } from "./pqcLogHash";
+import { markLimiter } from "./siemEmit";
 import {
   probeLabel,
   sanitizeDefenseSignal,
@@ -56,16 +57,12 @@ export async function readDefenseSignals(env: DefenseEnv, since: number): Promis
 }
 
 export async function noteLimiterDenial(
-  env: DefenseEnv,
+  _env: DefenseEnv,
   denial: { limiter: "AUTH_LIMITER" | "ADMIN_LIMITER" | "ELEVATE_LIMITER"; status: 429 | 503; network: string },
 ): Promise<void> {
-  await recordDefenseSignal(env, {
-    at: Date.now(),
-    kind: "limiter",
-    status: denial.status,
-    path: denial.limiter,
-    network: denial.network,
-  });
+  if (denial.status !== 429 && denial.status !== 503) return;
+  const network = /^[a-f0-9]{64}$/.test(denial.network) ? denial.network : "";
+  markLimiter(denial.limiter, network);
 }
 
 export async function recordProbe(env: DefenseEnv, ip: string, probe: ProbeClass | "api-probe"): Promise<void> {
