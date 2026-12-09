@@ -4,7 +4,6 @@
  * alert state or ad-hoc field filters. One SQLite object gives indexed search,
  * histograms, and the alert queue with a hard row cap.
  */
-import { DurableObject } from "cloudflare:workers";
 import { escapeLike, parseSiemQuery, siemColumn, type SiemQuery, type SiemQueryField } from "./siemQuery";
 import { ruleHits, rulesForEvent, siemRule, SIEM_RULES, type RuleStats } from "./siemRules";
 import type { SiemEvent } from "./siemEvent";
@@ -100,13 +99,13 @@ function where(search: SiemSearch): { sql: string; params: (string | number)[] }
   return { sql: clauses.join(" AND "), params };
 }
 
-export class BlueTeamSiem extends DurableObject {
-  private readonly hookEnv: { SIEM_ALERT_WEBHOOK?: string };
+type Sql = DurableObjectState["storage"]["sql"];
 
-  constructor(ctx: DurableObjectState, env: unknown) {
-    super(ctx, env);
-    this.hookEnv = env as { SIEM_ALERT_WEBHOOK?: string };
-    const sql = this.ctx.storage.sql;
+export class SiemTables {
+  constructor(
+    private readonly sql: Sql,
+    private readonly hookEnv: { SIEM_ALERT_WEBHOOK?: string },
+  ) {
     sql.exec(`CREATE TABLE IF NOT EXISTS events (
       id TEXT PRIMARY KEY, ts INTEGER NOT NULL, source TEXT NOT NULL, category TEXT NOT NULL,
       severity TEXT NOT NULL, action TEXT NOT NULL, outcome TEXT NOT NULL, status INTEGER NOT NULL,
@@ -140,7 +139,7 @@ export class BlueTeamSiem extends DurableObject {
   }
 
   private retentionMs(): number {
-    const row = this.ctx.storage.sql.exec<SqlRow>(
+    const row = this.sql.exec<SqlRow>(
       "SELECT value FROM settings WHERE name = 'retention_ms'",
     ).toArray()[0];
     const parsed = Number(row?.value ?? SIEM_DEFAULT_RETENTION_MS);
@@ -149,7 +148,7 @@ export class BlueTeamSiem extends DurableObject {
   }
 
   private ruleEnabled(id: string): boolean {
-    const row = this.ctx.storage.sql.exec<SqlRow>(
+    const row = this.sql.exec<SqlRow>(
       "SELECT value FROM settings WHERE name = ?",
       "rule:" + id,
     ).toArray()[0];
@@ -157,19 +156,19 @@ export class BlueTeamSiem extends DurableObject {
   }
 
   private prune(now: number): void {
-    const sql = this.ctx.storage.sql;
+    const sql = this.sql;
     sql.exec("DELETE FROM events WHERE ts < ?", now - this.retentionMs());
     sql.exec("DELETE FROM events WHERE id IN (SELECT id FROM events ORDER BY ts DESC LIMIT -1 OFFSET " + SIEM_MAX_EVENTS + ")");
     sql.exec("DELETE FROM alerts WHERE ts < ? AND status = 'closed'", now - this.retentionMs());
   }
 
   private count(sqlText: string, ...params: (string | number)[]): number {
-    const row = this.ctx.storage.sql.exec<SqlRow>(sqlText, ...params).toArray()[0];
+    const row = this.sql.exec<SqlRow>(sqlText, ...params).toArray()[0];
     return Number(row?.n ?? 0);
   }
 
   private openAlert(rule: string, network: string, account: string, since: number): string {
-    const row = this.ctx.storage.sql.exec<SqlRow>(
+    const row = this.sql.exec<SqlRow>(
       `SELECT id FROM alerts WHERE rule = ? AND network = ? AND account = ? AND status != 'closed' AND ts >= ? ORDER BY ts DESC LIMIT 1`,
       rule, network, account, since,
     ).toArray()[0];
@@ -178,7 +177,7 @@ export class BlueTeamSiem extends DurableObject {
 
   private linkEvent(alertId: string, eventId: string): void {
     if (!alertId || !eventId) return;
-    this.ctx.storage.sql.exec(
+    this.sql.exec(
       "INSERT OR IGNORE INTO alert_events (alert_id, event_id) VALUES (?, ?)",
       alertId, eventId,
     );
@@ -227,7 +226,7 @@ export class BlueTeamSiem extends DurableObject {
       return;
     }
     const id = crypto.randomUUID();
-    this.ctx.storage.sql.exec(
+    this.sql.exec(
       `INSERT INTO alerts (id, ts, rule, severity, status, network, account, title, summary, technique, notes, assignee, case_id, updated)
        VALUES (?, ?, ?, ?, 'new', ?, ?, ?, ?, ?, '', '', '', ?)`,
       id, event.ts, ruleId, rule.severity, network, account, rule.title, summary.slice(0, 240), rule.technique, event.ts,
@@ -283,7 +282,7 @@ export class BlueTeamSiem extends DurableObject {
       };
     }
     if (ruleId === "admin_new_country") {
-      const rows = this.ctx.storage.sql.exec<SqlRow>(
+      const rows = this.sql.exec<SqlRow>(
         "SELECT DISTINCT country FROM events WHERE category = 'admin' AND account = ? AND country != '' AND ts >= ? AND id != ?",
         event.account, since, event.id,
       ).toArray();
@@ -303,7 +302,7 @@ export class BlueTeamSiem extends DurableObject {
 
   ingest(event: SiemEvent): { stored: boolean } {
     try {
-      this.ctx.storage.sql.exec(
+      this.sql.exec(
         `INSERT OR REPLACE INTO events (
           id, ts, source, category, severity, action, outcome, status, method, path, latency_ms,
           network, account, country, asn, colo, ua, ray, detail
@@ -355,7 +354,7 @@ export class BlueTeamSiem extends DurableObject {
   search(search: SiemSearch): { events: SiemEvent[]; next: number | null } {
     const limit = Math.max(1, Math.min(50, Math.floor(search.limit) || 50));
     const filter = where(search);
-    const rows = this.ctx.storage.sql.exec<SqlRow>(
+    const rows = this.sql.exec<SqlRow>(
       "SELECT * FROM events WHERE " + filter.sql + " ORDER BY ts DESC LIMIT " + (limit + 1),
       ...filter.params,
     ).toArray();
@@ -368,7 +367,7 @@ export class BlueTeamSiem extends DurableObject {
     const span = Math.max(60_000, search.to - search.from);
     const bucket = span <= 3_600_000 ? 60_000 : span <= 86_400_000 ? 900_000 : span <= 7 * 86_400_000 ? 3_600_000 : 86_400_000;
     const filter = where({ ...search, cursor: null });
-    const rows = this.ctx.storage.sql.exec<SqlRow>(
+    const rows = this.sql.exec<SqlRow>(
       "SELECT (ts / " + bucket + ") * " + bucket + " AS t, COUNT(*) AS n FROM events WHERE " + filter.sql + " GROUP BY t ORDER BY t",
       ...filter.params,
     ).toArray();
@@ -380,14 +379,14 @@ export class BlueTeamSiem extends DurableObject {
     const events = this.count("SELECT COUNT(*) AS n FROM events WHERE ts >= ? AND ts <= ?", from, to);
     const authTotal = this.count("SELECT COUNT(*) AS n FROM events WHERE category = 'auth' AND ts >= ? AND ts <= ?", from, to);
     const authFail = this.count("SELECT COUNT(*) AS n FROM events WHERE category = 'auth' AND outcome = 'fail' AND ts >= ? AND ts <= ?", from, to);
-    const top = (column: string) => this.ctx.storage.sql.exec<SqlRow>(
+    const top = (column: string) => this.sql.exec<SqlRow>(
       "SELECT " + column + " AS k, COUNT(*) AS n FROM events WHERE ts >= ? AND ts <= ? AND " + column + " != '' GROUP BY k ORDER BY n DESC LIMIT 8",
       from, to,
     ).toArray().map((row) => ({ key: String(row.k ?? ""), count: Number(row.n ?? 0) }));
-    const open = this.ctx.storage.sql.exec<SqlRow>(
+    const open = this.sql.exec<SqlRow>(
       "SELECT severity AS k, COUNT(*) AS n FROM alerts WHERE status != 'closed' GROUP BY severity",
     ).toArray().map((row) => ({ key: String(row.k ?? ""), count: Number(row.n ?? 0) }));
-    const rules = this.ctx.storage.sql.exec<SqlRow>(
+    const rules = this.sql.exec<SqlRow>(
       "SELECT rule AS k, COUNT(*) AS n FROM alerts WHERE ts >= ? AND ts <= ? GROUP BY rule ORDER BY n DESC",
       from, to,
     ).toArray().map((row) => ({ key: String(row.k ?? ""), count: Number(row.n ?? 0) }));
@@ -410,7 +409,7 @@ export class BlueTeamSiem extends DurableObject {
 
   tail(after: number, limit = 100): { events: SiemEvent[] } {
     const cap = Math.max(1, Math.min(100, limit));
-    const rows = this.ctx.storage.sql.exec<SqlRow>(
+    const rows = this.sql.exec<SqlRow>(
       "SELECT * FROM events WHERE ts > ? ORDER BY ts ASC LIMIT " + cap,
       after,
     ).toArray();
@@ -419,13 +418,13 @@ export class BlueTeamSiem extends DurableObject {
 
   event(id: string): SiemEvent | null {
     if (!/^[A-Za-z0-9-]{8,80}$/.test(id)) return null;
-    const row = this.ctx.storage.sql.exec<SqlRow>("SELECT * FROM events WHERE id = ?", id).toArray()[0];
+    const row = this.sql.exec<SqlRow>("SELECT * FROM events WHERE id = ?", id).toArray()[0];
     return row ? eventFromRow(row) : null;
   }
 
   exportRows(search: SiemSearch): SiemEvent[] {
     const filter = where({ ...search, cursor: null });
-    return this.ctx.storage.sql.exec<SqlRow>(
+    return this.sql.exec<SqlRow>(
       "SELECT * FROM events WHERE " + filter.sql + " ORDER BY ts DESC LIMIT 1000",
       ...filter.params,
     ).toArray().map(eventFromRow);
@@ -434,15 +433,15 @@ export class BlueTeamSiem extends DurableObject {
   alerts(status: string): SqlRow[] {
     const allowed = status === "new" || status === "acknowledged" || status === "investigating" || status === "closed";
     const rows = allowed
-      ? this.ctx.storage.sql.exec<SqlRow>("SELECT * FROM alerts WHERE status = ? ORDER BY ts DESC LIMIT 80", status)
-      : this.ctx.storage.sql.exec<SqlRow>("SELECT * FROM alerts ORDER BY ts DESC LIMIT 80");
+      ? this.sql.exec<SqlRow>("SELECT * FROM alerts WHERE status = ? ORDER BY ts DESC LIMIT 80", status)
+      : this.sql.exec<SqlRow>("SELECT * FROM alerts ORDER BY ts DESC LIMIT 80");
     return rows.toArray();
   }
 
   alertDetail(id: string): { alert: SqlRow | null; events: SiemEvent[] } {
     if (!/^[A-Za-z0-9-]{8,80}$/.test(id)) return { alert: null, events: [] };
-    const alert = this.ctx.storage.sql.exec<SqlRow>("SELECT * FROM alerts WHERE id = ?", id).toArray()[0] ?? null;
-    const ids = this.ctx.storage.sql.exec<SqlRow>(
+    const alert = this.sql.exec<SqlRow>("SELECT * FROM alerts WHERE id = ?", id).toArray()[0] ?? null;
+    const ids = this.sql.exec<SqlRow>(
       "SELECT event_id FROM alert_events WHERE alert_id = ? LIMIT 20",
       id,
     ).toArray();
@@ -457,7 +456,7 @@ export class BlueTeamSiem extends DurableObject {
   updateAlert(id: string, status: string, notes: string, assignee: string): boolean {
     if (!/^[A-Za-z0-9-]{8,80}$/.test(id)) return false;
     if (!["new", "acknowledged", "investigating", "closed"].includes(status)) return false;
-    const result = this.ctx.storage.sql.exec(
+    const result = this.sql.exec(
       "UPDATE alerts SET status = ?, notes = ?, assignee = ?, updated = ? WHERE id = ?",
       status, notes.slice(0, 500), assignee.slice(0, 40), Date.now(), id,
     );
@@ -470,12 +469,12 @@ export class BlueTeamSiem extends DurableObject {
     const id = crypto.randomUUID();
     const now = Date.now();
     const name = title.replace(/[\u0000-\u001f]/g, "").slice(0, 120) || String(detail.alert.title ?? "Case");
-    this.ctx.storage.sql.exec(
+    this.sql.exec(
       "INSERT INTO cases (id, ts, title, status, updated) VALUES (?, ?, ?, 'open', ?)",
       id, now, name, now,
     );
-    this.ctx.storage.sql.exec("UPDATE alerts SET case_id = ?, status = 'investigating', updated = ? WHERE id = ?", id, now, alertId);
-    this.ctx.storage.sql.exec(
+    this.sql.exec("UPDATE alerts SET case_id = ?, status = 'investigating', updated = ? WHERE id = ?", id, now, alertId);
+    this.sql.exec(
       "INSERT INTO case_timeline (case_id, ts, kind, text) VALUES (?, ?, 'promote', ?)",
       id, now, "Opened from alert " + alertId,
     );
@@ -487,26 +486,26 @@ export class BlueTeamSiem extends DurableObject {
     const note = text.replace(/[\u0000-\u001f]/g, "").slice(0, 500);
     if (!note) return false;
     const now = Date.now();
-    this.ctx.storage.sql.exec(
+    this.sql.exec(
       "INSERT INTO case_timeline (case_id, ts, kind, text) VALUES (?, ?, 'note', ?)",
       caseId, now, note,
     );
-    this.ctx.storage.sql.exec("UPDATE cases SET updated = ? WHERE id = ?", now, caseId);
+    this.sql.exec("UPDATE cases SET updated = ? WHERE id = ?", now, caseId);
     return true;
   }
 
   cases(): SqlRow[] {
-    return this.ctx.storage.sql.exec<SqlRow>("SELECT * FROM cases ORDER BY updated DESC LIMIT 40").toArray();
+    return this.sql.exec<SqlRow>("SELECT * FROM cases ORDER BY updated DESC LIMIT 40").toArray();
   }
 
   caseDetail(id: string): { case: SqlRow | null; timeline: SqlRow[]; alerts: SqlRow[] } {
     if (!/^[A-Za-z0-9-]{8,80}$/.test(id)) return { case: null, timeline: [], alerts: [] };
-    const row = this.ctx.storage.sql.exec<SqlRow>("SELECT * FROM cases WHERE id = ?", id).toArray()[0] ?? null;
-    const timeline = this.ctx.storage.sql.exec<SqlRow>(
+    const row = this.sql.exec<SqlRow>("SELECT * FROM cases WHERE id = ?", id).toArray()[0] ?? null;
+    const timeline = this.sql.exec<SqlRow>(
       "SELECT ts, kind, text FROM case_timeline WHERE case_id = ? ORDER BY ts",
       id,
     ).toArray();
-    const alerts = this.ctx.storage.sql.exec<SqlRow>(
+    const alerts = this.sql.exec<SqlRow>(
       "SELECT id, ts, rule, severity, status, title FROM alerts WHERE case_id = ? ORDER BY ts",
       id,
     ).toArray();
@@ -519,7 +518,7 @@ export class BlueTeamSiem extends DurableObject {
 
   setRule(id: string, enabled: boolean): boolean {
     if (!siemRule(id)) return false;
-    this.ctx.storage.sql.exec(
+    this.sql.exec(
       "INSERT INTO settings (name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value",
       "rule:" + id, enabled ? "1" : "0",
     );
@@ -528,7 +527,7 @@ export class BlueTeamSiem extends DurableObject {
 
   setRetentionDays(days: number): number {
     const clamped = Math.max(1, Math.min(30, Math.floor(days)));
-    this.ctx.storage.sql.exec(
+    this.sql.exec(
       "INSERT INTO settings (name, value) VALUES ('retention_ms', ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value",
       String(clamped * 86_400_000),
     );
@@ -536,8 +535,3 @@ export class BlueTeamSiem extends DurableObject {
   }
 }
 
-export function openSiem(env: { BLUE_TEAM_SIEM?: DurableObjectNamespace<BlueTeamSiem> }): DurableObjectStub<BlueTeamSiem> | null {
-  const namespace = env.BLUE_TEAM_SIEM;
-  if (!namespace) return null;
-  return namespace.get(namespace.idFromName("siem"));
-}

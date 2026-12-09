@@ -1,13 +1,18 @@
 import { DurableObject } from "cloudflare:workers";
 import { sanitizeDefenseSignal, DEFENSE_MAX_ROWS, DEFENSE_RETENTION_MS, type DefenseSignal } from "./blueTeamModel";
+import type { SiemEvent } from "./siemEvent";
+import { SiemTables } from "./siemStore";
 import type { AlertRow, AlertState, OperationsAlert } from "./securityOperationsModel";
 import { validSessionReference } from "./sessionContainment";
 
 export const CANARY_PATH = "/purple-team/canary/";
 
 export class PurpleTeamDirectory extends DurableObject {
+  private readonly siem: SiemTables;
+
   constructor(ctx: DurableObjectState, env: unknown) {
     super(ctx, env);
+    this.siem = new SiemTables(this.ctx.storage.sql, env as { SIEM_ALERT_WEBHOOK?: string });
     this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS hosts (hostname TEXT PRIMARY KEY)");
     this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS recon_hosts (hostname TEXT PRIMARY KEY, saved_at INTEGER NOT NULL)");
     this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS canaries (id TEXT PRIMARY KEY, armed INTEGER, hit INTEGER)");
@@ -153,6 +158,37 @@ export class PurpleTeamDirectory extends DurableObject {
       WHERE id = ? AND exercise = 0 AND at >= ? AND state != ?`, state, actor, Date.now(), id, Date.now() - 14 * 86_400_000, state);
     return result.rowsWritten > 0;
   }
+
+  async ingest(event: SiemEvent) {
+    const stored = this.siem.ingest(event);
+    if ((await this.ctx.storage.getAlarm()) === null) {
+      await this.ctx.storage.setAlarm(Date.now() + 10 * 60_000);
+    }
+    return stored;
+  }
+
+  async alarm() {
+    this.siem.correlate(Date.now());
+    await this.ctx.storage.setAlarm(Date.now() + 10 * 60_000);
+  }
+
+  correlate(now?: number) { return this.siem.correlate(now); }
+  search(search: Parameters<SiemTables["search"]>[0]) { return this.siem.search(search); }
+  histogram(search: Parameters<SiemTables["histogram"]>[0]) { return this.siem.histogram(search); }
+  overview(from: number, to: number) { return this.siem.overview(from, to); }
+  tail(after: number, limit?: number) { return this.siem.tail(after, limit); }
+  event(id: string) { return this.siem.event(id); }
+  exportRows(search: Parameters<SiemTables["exportRows"]>[0]) { return this.siem.exportRows(search); }
+  alerts(status: string) { return this.siem.alerts(status); }
+  alertDetail(id: string) { return this.siem.alertDetail(id); }
+  updateAlert(id: string, status: string, notes: string, assignee: string) { return this.siem.updateAlert(id, status, notes, assignee); }
+  createCase(alertId: string, title: string) { return this.siem.createCase(alertId, title); }
+  addCaseNote(caseId: string, text: string) { return this.siem.addCaseNote(caseId, text); }
+  cases() { return this.siem.cases(); }
+  caseDetail(id: string) { return this.siem.caseDetail(id); }
+  rules() { return this.siem.rules(); }
+  setRule(id: string, enabled: boolean) { return this.siem.setRule(id, enabled); }
+  setRetentionDays(days: number) { return this.siem.setRetentionDays(days); }
 }
 
 export type PurpleTeamBindings = {

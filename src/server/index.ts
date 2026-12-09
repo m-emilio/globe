@@ -28,7 +28,6 @@ import { rejectIfAuthBanned } from "./authBan";
 import { setSiemSink, flushSiem, emitSiem } from "./siemEmit";
 import { emitAccess, emitCspReport, requestNetwork } from "./siemHttp";
 import { networkPauseResponse } from "./siemHold";
-import { openSiem, BlueTeamSiem } from "./siemStore";
 import { readBoundedText } from "./boundedBody";
 import {
   adminClaimSession,
@@ -134,9 +133,9 @@ import {
 import type { Connection, ConnectionContext } from "partyserver";
 
 setSiemSink(async (env, event) => {
-  const stub = openSiem(env as Env);
-  if (!stub) return;
-  await stub.ingest(event);
+  const source = env as Env;
+  if (!source.PURPLE_TEAM_DIRECTORY) return;
+  await purpleTeamDirectory(source).ingest(event);
 });
 
 /** Signed-in (valid PGP session cookie) — full Live Feed / marker capacity */
@@ -4480,7 +4479,6 @@ const UN_WEBTV_PLAYER_CSP = [
 export { MarketOrderStore } from "./marketOrderStore";
 export { PurpleTeamHost } from "./purpleTeamHost";
 export { PurpleTeamDirectory } from "./purpleTeamDirectory";
-export { BlueTeamSiem };
 
 const routeWorker = {
   async fetch(
@@ -5291,9 +5289,8 @@ const worker = {
     return response;
   },
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    const stub = openSiem(env);
-    if (!stub) return;
-    ctx.waitUntil(stub.correlate(Date.now()).then(() => undefined, () => undefined));
+    if (!env.PURPLE_TEAM_DIRECTORY) return;
+    ctx.waitUntil(purpleTeamDirectory(env).correlate(Date.now()).then(() => undefined, () => undefined));
   },
 } satisfies ExportedHandler<Env>;
 

@@ -1,11 +1,17 @@
 import { holdSignIn, releaseSignIn } from "./blueTeamSignals";
 import { rememberNetworkPause } from "./siemHold";
 import { siemPage } from "./siemPage";
-import { openSiem, type SiemSearch } from "./siemStore";
+import type { SiemSearch } from "./siemStore";
 import type { SiemEvent } from "./siemEvent";
 import { networkHashOk, holdMinutes } from "./blueTeamModel";
+import { purpleTeamDirectory, type PurpleTeamBindings } from "./purpleTeamDirectory";
 
-type SiemEnv = Parameters<typeof openSiem>[0] & { BILLING_KV?: KVNamespace; LOG_HASH_PEPPER?: string };
+type SiemEnv = Partial<PurpleTeamBindings> & { BILLING_KV?: KVNamespace; LOG_HASH_PEPPER?: string };
+
+function openSiem(env: SiemEnv) {
+  if (!env.PURPLE_TEAM_DIRECTORY || !env.PURPLE_TEAM_HOSTS) return null;
+  return purpleTeamDirectory(env as PurpleTeamBindings);
+}
 
 export type SiemResult = {
   status: number;
