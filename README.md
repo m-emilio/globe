@@ -151,6 +151,8 @@ Enter a public IPv4 or IPv6 address to see RIPEstat routing information and publ
 
 Choose **Save domain snapshot** to keep a result and compare it with the previous saved run for the same domain. Recon home lists recently saved domains. Saved reports can be downloaded as a print-ready HTML file. **Review mail policy details** follows published SPF policy links, summarizes DMARC report destinations, and can check an exact DKIM selector.
 
+**Menu → Blue Team** opens the defense console for this Worker. It checks the live response headers, the compatibility date, whether the request host is a `workers.dev` or preview hostname, and which bindings and secrets are present (names only). Detection groups retained auth failures, rate-limit denials, elevate attempts, and probe paths such as `/.env` by peppered network hash. Privileged audit rows cover elevate, delete-user, admin membership, and recon runs. Saved Red Team snapshots are listed with the remediation stored on each finding. An elevated admin can pause sign-in for one of those hashes for 15, 30, or 60 minutes. That pause is the existing auth-ban record and does not apply to other routes.
+
 Open **Globe operations** for the built-in controls.
 
 - **Run Globe checks** verifies four Globe routes, grades the root security headers, checks the cookie flags returned by the root, and verifies a canary receipt and its audit entry. The page also shows a snapshot of the default Live Feed room.

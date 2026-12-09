@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { sanitizeDefenseSignal, DEFENSE_MAX_ROWS, DEFENSE_RETENTION_MS, type DefenseSignal } from "./blueTeamModel";
 import type { AlertRow, AlertState, OperationsAlert } from "./securityOperationsModel";
 import { validSessionReference } from "./sessionContainment";
 
@@ -20,6 +21,11 @@ export class PurpleTeamDirectory extends DurableObject {
       exercise INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'open',
       updatedAt INTEGER NOT NULL DEFAULT 0, updatedBy TEXT NOT NULL DEFAULT ''
     )`);
+    this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS defense_signals (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, kind TEXT NOT NULL,
+      status INTEGER NOT NULL, path TEXT NOT NULL, network TEXT NOT NULL
+    )`);
+    this.ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS defense_signal_at ON defense_signals(at)");
   }
 
   hasHost(hostname: string): boolean {
@@ -121,6 +127,25 @@ export class PurpleTeamDirectory extends DurableObject {
     return this.ctx.storage.sql.exec<Omit<AlertRow, "exercise"> & { exercise: number }>(`SELECT *
       FROM operations_alerts WHERE exercise = 0 AND at >= ? ORDER BY state = 'resolved', at DESC, id LIMIT 32`,
       Date.now() - 14 * 86_400_000).toArray().map(row => ({ ...row, exercise: row.exercise === 1 }));
+  }
+
+  noteDefenseSignal(input: DefenseSignal): void {
+    const clean = sanitizeDefenseSignal(input);
+    if (!clean) return;
+    const sql = this.ctx.storage.sql;
+    sql.exec(
+      "INSERT INTO defense_signals (at, kind, status, path, network) VALUES (?, ?, ?, ?, ?)",
+      clean.at, clean.kind, clean.status, clean.path, clean.network,
+    );
+    sql.exec("DELETE FROM defense_signals WHERE at < ?", clean.at - DEFENSE_RETENTION_MS);
+    sql.exec("DELETE FROM defense_signals WHERE id IN (SELECT id FROM defense_signals ORDER BY at DESC, id LIMIT -1 OFFSET " + DEFENSE_MAX_ROWS + ")");
+  }
+
+  defenseSignals(since: number): DefenseSignal[] {
+    return this.ctx.storage.sql.exec<DefenseSignal>(
+      "SELECT at, kind, status, path, network FROM defense_signals WHERE at >= ? ORDER BY at DESC LIMIT ?",
+      since, DEFENSE_MAX_ROWS,
+    ).toArray();
   }
 
   setOperationsAlertState(id: string, state: AlertState, actor: string): boolean {

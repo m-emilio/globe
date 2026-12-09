@@ -8679,6 +8679,12 @@ button[aria-busy="true"],
   font-weight: 700;
 }
 
+.blue-team-menu-item {
+  border-bottom-color: rgba(79, 179, 255, 0.45) !important;
+  color: #7ec8ff !important;
+  font-weight: 700;
+}
+
 .admin-modal .auth-section-title {
   color: #ffd08a;
 }

@@ -18,6 +18,7 @@ import * as openpgp from "openpgp";
 import { BodyLimitError, readBoundedRequestText } from "./boundedBody";
 import { sessionReference, type SessionGuard } from "./sessionContainment";
 import { accountHash, pqcLogDigest, privilegeSeal, readLogPepper } from "./pqcLogHash";
+import { observeDurableLimit } from "./blueTeamHook";
 
 const SESSION_COOKIE = "globe_session";
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 30; // 30 days
@@ -586,7 +587,10 @@ export async function rateLimitDurable(
 ): Promise<Response | null> {
   // Always enforce isolate-local first (deterministic for sticky colos).
   const local = rateLimitOrNull(key, limit, windowMs, applySecurityHeaders);
-  if (local) return local;
+  if (local) {
+    await observeDurableLimit(env, key, local.status);
+    return local;
+  }
 
   if (!env.BILLING_KV) return null;
 
@@ -600,7 +604,9 @@ export async function rateLimitDurable(
     const parsed = raw ? Number.parseInt(raw, 10) : 0;
     const count = Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
     if (count >= limit) {
-      return rateLimitedResponse(windowMs, applySecurityHeaders);
+      const limited = rateLimitedResponse(windowMs, applySecurityHeaders);
+      await observeDurableLimit(env, key, limited.status);
+      return limited;
     }
     // Best-effort cross-isolate counter (eventual consistency).
     await env.BILLING_KV.put(kvKey, String(count + 1), {

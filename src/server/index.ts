@@ -14,6 +14,7 @@ import {
   loginUser,
   logoutUser,
   paymentEnforcementEnabled,
+  clientIp,
   rateLimitDurable,
   rateLimitOrNull,
   registerUser,
@@ -25,6 +26,9 @@ import { createPqcChallenge, loginPqcUser, registerPqcUser } from "./pqcAuth";
 import { createLabChallenge, loginLabUser, registerLabUser } from "./labAuth";
 import { logAuthResponse, type LoginFamily, type LoginPhase } from "./loginLog";
 import { rejectIfAuthBanned } from "./authBan";
+import { classifyProbe } from "./blueTeamModel";
+import { setDefenseSignalSink } from "./blueTeamHook";
+import { recordDefenseSignal, recordProbe } from "./blueTeamSignals";
 import {
   adminClaimSession,
   adminClaimStripeUsers,
@@ -56,6 +60,7 @@ import {
   retiredPurpleTeamRoute,
   adminPurpleTeamPage,
   adminPurpleTeamCt,
+  adminBlueTeam,
 } from "./admin";
 import { CANARY_PATH, purpleTeamDirectory } from "./purpleTeamDirectory";
 import {
@@ -126,6 +131,8 @@ import {
   sanitizeChatText,
 } from "../shared";
 import type { Connection, ConnectionContext } from "partyserver";
+
+setDefenseSignalSink((env, signal) => recordDefenseSignal(env as Env, signal));
 
 /** Signed-in (valid PGP session cookie) — full Live Feed / marker capacity */
 const MAX_ACTIVE_CONNECTIONS = 500;
@@ -4475,6 +4482,12 @@ const worker = {
     ctx: ExecutionContext,
   ): Promise<Response> {
     const url = new URL(request.url);
+    const probeClass = classifyProbe(url.pathname);
+    const apiProbe = !probeClass && url.pathname.startsWith("/api/") && isSuspiciousApiPath(url.pathname);
+    if (probeClass || apiProbe) {
+      const ip = clientIp(request);
+      ctx.waitUntil(recordProbe(env, ip, probeClass ?? "api-probe"));
+    }
 
     if (url.pathname === CONNECTION_CHECK_PATH) {
       if (!isReadApiMethod(request)) return methodNotAllowedResponse();
@@ -4986,6 +4999,24 @@ const worker = {
     if (url.pathname === "/api/admin/containment") {
       if (request.method !== "POST") return methodNotAllowedResponse("POST");
       return adminSessionContainment(request, env, applySecurityHeaders);
+    }
+
+    if (url.pathname === "/api/admin/blue-team") {
+      if (request.method !== "GET" && request.method !== "HEAD" && request.method !== "POST") {
+        return methodNotAllowedResponse("GET, HEAD, POST");
+      }
+      return withoutResponseBodyForHead(
+        request,
+        await adminBlueTeam(request, env, applySecurityHeaders, (probe) => worker.fetch(probe, env, ctx)),
+      );
+    }
+
+    if (url.pathname === "/admin/blue-team" || url.pathname === "/admin/blue-team/") {
+      if (!isReadApiMethod(request)) return methodNotAllowedResponse();
+      return withoutResponseBodyForHead(
+        request,
+        await adminBlueTeam(request, env, applySecurityHeaders, (probe) => worker.fetch(probe, env, ctx)),
+      );
     }
 
     if (url.pathname === RECON_CERTIFICATE_PATH || url.pathname === RECON_CERTIFICATE_PATH + "/") {

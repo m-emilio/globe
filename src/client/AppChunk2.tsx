@@ -914,6 +914,18 @@ export function AppChunk2({ b }: { b: GlobeApi }) {
                 Red Team Recon
               </a>
             ) : null}
+            {authUser && isAdmin ? (
+              // UI hint only: /admin/blue-team is gated server-side.
+              <a
+                href="/admin/blue-team"
+                className="menu-item admin-menu-item blue-team-menu-item"
+                target="_blank"
+                rel="noopener noreferrer"
+                title="Blue team defense console (admins only)"
+              >
+                Blue Team
+              </a>
+            ) : null}
             <a
               href="https://104041.webmail.dynadot.com/user/signin.html"
               className="menu-item"

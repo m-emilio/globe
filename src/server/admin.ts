@@ -98,6 +98,9 @@ import type { ToolFinding, ToolResult } from "./purpleTeamTools";
 import { operationsPage, type OperationsPageData } from "./securityOperationsPage";
 import { runFeedIsolationDrill, runSessionContainmentDrill } from "./securityOperationsDrills";
 import { detectOperationsAlerts, OPERATIONS_PATH, RECENT_AUDIT_LIMIT, RECENT_LOGIN_LIMIT } from "./securityOperationsModel";
+import { BLUE_TEAM_API } from "./blueTeamModel";
+import { applyBlueTeamAction, loadBlueTeam, renderBlueTeam } from "./blueTeamRoute";
+import { blueTeamJson } from "./blueTeamPage";
 import { PURPLE_TEAM_CSP, PURPLE_TEAM_HTML } from "./purpleTeamHtml";
 import { validSessionReference } from "./sessionContainment";
 import {
@@ -629,6 +632,7 @@ export async function adminPurpleTeamRecon(
         const changes = redChangesFor(domain, results, at, previous);
         const actor = accountHash(gate.user.fingerprint, readLogPepper(env)) || userSeal(gate.user.id);
         await store(domain).saveRecon(results, actor);
+        await auditReconRun(env, gate.user, request, domain, true);
         const assessment = assessRed(domain, results, extras, at);
         const alert = Boolean(changes && (changes.newFindings.length || changes.newPorts.length || changes.newCves.length || changes.newSubdomains.length || changes.worse.length));
         return json({
@@ -758,6 +762,7 @@ export async function adminPurpleTeamRecon(
     } catch {
       previous = null;
     }
+    await auditReconRun(env, gate.user, request, domain, false);
     return redReportResponse(format, domain, assessRed(domain, results, extras), results, extras, applySecurityHeaders,
       redChangesFor(domain, results, new Date().toISOString(), previous));
   }
@@ -775,15 +780,35 @@ export async function adminPurpleTeamRecon(
           notice = "Snapshot saved. The saved domain list could not be updated.";
         }
       }
+      await auditReconRun(env, gate.user, request, domain, true);
       return renderRed({
         domain, results, notice, snapshot: history.selected ?? undefined, previous: history.previous, entries: history.entries,
       });
     }
     const history = await store(domain).reconHistory();
+    await auditReconRun(env, gate.user, request, domain, false);
     return renderRed({ domain, results, previous: history.selected, entries: history.entries });
   } catch {
     return renderRed({ domain, results, notice: "Snapshot history is unavailable." });
   }
+}
+
+async function auditReconRun(
+  env: AdminEnv,
+  user: UserRecord,
+  request: Request,
+  domain: string,
+  saved: boolean,
+): Promise<void> {
+  await writeAudit(env, {
+    at: new Date().toISOString(),
+    adminUserId: user.id,
+    adminFingerprint: user.fingerprint,
+    action: "recon_run",
+    detail: (saved ? "saved " : "ran ") + domain.slice(0, 160),
+    ip: clientIp(request),
+    ok: true,
+  });
 }
 
 async function confirmDrillAudit(
@@ -3282,4 +3307,79 @@ export async function adminRemoveAdmin(
     { status: 200 },
     applySecurityHeaders,
   );
+}
+
+/**
+ * GET /admin/blue-team — admin console.
+ * GET /api/admin/blue-team — signals and sign-in pauses for the admin panel.
+ * POST /api/admin/blue-team — pause or lift a peppered network hash. Elevation and Origin required.
+ */
+export async function adminBlueTeam(
+  request: Request,
+  env: AdminEnv & PurpleTeamBindings,
+  applySecurityHeaders: SecurityHeadersFn,
+  dispatch: (probe: Request) => Promise<Response>,
+): Promise<Response> {
+  const url = new URL(request.url);
+  const jsonWanted = url.pathname === BLUE_TEAM_API;
+  if (request.method === "POST") {
+    if (!jsonWanted) return json({ error: "method_not_allowed" }, { status: 405 }, applySecurityHeaders);
+    if (request.headers.get("origin") !== url.origin) {
+      return json({ error: "same_origin_required" }, { status: 403 }, applySecurityHeaders);
+    }
+    const gate = await requireAdminMutation(request, env, applySecurityHeaders);
+    if (!gate.ok) return gate.response;
+    const limited = await rateLimitDurable(env, "admin:blue:" + gate.user.id, 8, 60_000, applySecurityHeaders);
+    if (limited) return limited;
+    if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get("content-type") ?? "")) {
+      return json({ error: "json_required" }, { status: 415 }, applySecurityHeaders);
+    }
+    let body: unknown;
+    try {
+      body = await readJsonBody(request, 1024);
+    } catch (error) {
+      return error instanceof BodyLimitError
+        ? bodyTooLargeResponse(applySecurityHeaders)
+        : json({ error: "invalid_json" }, { status: 400 }, applySecurityHeaders);
+    }
+    const outcome = await applyBlueTeamAction(env, body);
+    if (!outcome.ok) {
+      return json({ error: outcome.error, message: outcome.message }, { status: outcome.status }, applySecurityHeaders);
+    }
+    const auditRecorded = Boolean(await writeAudit(env, {
+      at: new Date().toISOString(),
+      adminUserId: gate.user.id,
+      adminFingerprint: gate.user.fingerprint,
+      action: outcome.auditAction,
+      detail: outcome.detail,
+      ip: clientIp(request),
+      ok: true,
+    }));
+    return json({
+      ok: true,
+      action: outcome.action,
+      minutes: outcome.minutes,
+      auditRecorded,
+    }, { status: 200 }, applySecurityHeaders);
+  }
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    return json({ error: "method_not_allowed" }, { status: 405 }, applySecurityHeaders);
+  }
+  const gate = await requirePurpleTeamSession(request, env, applySecurityHeaders);
+  if (!gate.ok) return gate.response;
+  const [logins, audits] = await Promise.all([
+    listLoginAttempts(env, 40, 0).catch(() => null),
+    listPublicAudits(env, 40, false).catch(() => null),
+  ]);
+  const view = await loadBlueTeam({
+    request,
+    env,
+    dispatch,
+    logins,
+    audits,
+    includePosture: !jsonWanted,
+    includeRecon: !jsonWanted,
+  });
+  if (jsonWanted) return json(blueTeamJson(view), { status: 200 }, applySecurityHeaders);
+  return renderBlueTeam(view, applySecurityHeaders);
 }

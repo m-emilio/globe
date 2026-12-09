@@ -6,7 +6,8 @@ type PurpleTeamPage = {
   content: string;
   status?: number;
   certificateInspector?: boolean;
-  theme?: "red";
+  theme?: "red" | "blue";
+  scriptSrc?: string;
 };
 
 // Opt-in red identity for the Red Team Recon page. Other pages never pass a theme, so their output is unchanged.
@@ -71,8 +72,28 @@ const RED_THEME_CSS = `
         .rt-jump,.rt-button{display:none}.rt-tactic{background:#fff}.rt-list>li{break-inside:avoid}
       }`;
 
+const BLUE_THEME_CSS = `
+      :root{--bg:#071018;--panel:#0e1c2b;--line:#1e4668;--text:#e7f4ff;--muted:#b7d0e4;--link:#8ecbff;--green:#8fe3b8;--warn:#ffd291}
+      body{background:radial-gradient(ellipse at top left,#12324f,transparent 38rem),var(--bg)}
+      h1{color:#7ec8ff}
+      h1::before{content:"";display:inline-block;width:.7rem;height:.7rem;margin-right:.55rem;border-radius:50%;background:#4fb3ff;box-shadow:0 0 .8rem #4fb3ff;vertical-align:middle}
+      .panel,.notice{border-color:var(--line);border-left:4px solid #1d6fa5}
+      button{border-color:#4fb3ff;background:#4fb3ff;color:#042033}
+      button:hover{background:#8ecbff;border-color:#8ecbff}
+      .secondary{background:#12324a;color:var(--text);border-color:#1e4668}
+      .secondary:hover{background:#1a4664}
+      .table-wrap{overflow-x:auto;margin:.4rem 0}
+      table{border-collapse:collapse;width:100%;font-size:.85rem}
+      th,td{border-bottom:1px solid var(--line);padding:.35rem .4rem;text-align:left;vertical-align:top}
+      th{color:var(--muted);font-weight:650}
+      td .controls{margin-top:.35rem}
+      @media print{
+        :root{color-scheme:light;--bg:#fff;--panel:#fff;--line:#c5d5e2;--text:#10202c;--muted:#3d5364;--link:#0b4f80}
+        body{background:#fff}button{display:none}
+      }`;
+
 export function purpleTeamPage(
-  { title, navigation, content, status = 200, certificateInspector = false, theme }: PurpleTeamPage,
+  { title, navigation, content, status = 200, certificateInspector = false, theme, scriptSrc }: PurpleTeamPage,
   applySecurityHeaders: (headers: Headers) => void,
 ): Response {
   const headers = new Headers({
@@ -81,7 +102,9 @@ export function purpleTeamPage(
     vary: "Cookie",
     "content-security-policy": certificateInspector
       ? "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
-      : "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+      : scriptSrc
+        ? "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; script-src-attr 'none'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+        : "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
     "x-robots-tag": "noindex, nofollow, noarchive",
     "referrer-policy": "same-origin",
   });
@@ -155,11 +178,12 @@ export function purpleTeamPage(
         .names{max-height:none;overflow:visible}.names li{background:#fff}
         nav,form{display:none}
       }
-    ${theme === "red" ? RED_THEME_CSS : ""}</style></head><body><main>
+    ${theme === "red" ? RED_THEME_CSS : theme === "blue" ? BLUE_THEME_CSS : ""}</style></head><body><main>
       <header class="heading">
         <h1>${escapeHtml(title)}</h1>
-        <nav aria-label="${theme === "red" ? "Red Team" : "Purple Team"} navigation">${navigation}</nav>
+        <nav aria-label="${theme === "red" ? "Red Team" : theme === "blue" ? "Blue Team" : "Purple Team"} navigation">${navigation}</nav>
       </header>
       ${content}
-    </main>${certificateInspector ? '<script type="module" src="/dist/reconCertificate.js?v=1"></script>' : ""}</body></html>`, { status, headers });
+    </main>${certificateInspector ? '<script type="module" src="/dist/reconCertificate.js?v=1"></script>' : ""}${
+      scriptSrc && /^\/[a-z0-9./?=_-]+$/i.test(scriptSrc) ? `<script src="${scriptSrc}"></script>` : ""}</body></html>`, { status, headers });
 }
