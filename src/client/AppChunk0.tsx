@@ -95,11 +95,37 @@ function AccessBadge({
   );
 }
 
+function MapLocationControls({
+  loading,
+  usesNetwork,
+  onDeviceOrSaved,
+  onNetwork,
+}: {
+  loading: boolean;
+  usesNetwork: boolean;
+  onDeviceOrSaved: () => void;
+  onNetwork: () => void;
+}) {
+  return (
+    <div className="map-location-tools nearby-footer-actions" role="group" aria-label="Map location source">
+      <button type="button" disabled={loading && !usesNetwork} onClick={onDeviceOrSaved}>
+        Use saved or device location
+      </button>
+      <button type="button" disabled={loading && usesNetwork} onClick={onNetwork}>
+        Use network estimate
+      </button>
+      {usesNetwork && (
+        <p className="map-location-note">This estimate can be several kilometers away from you.</p>
+      )}
+    </div>
+  );
+}
+
 export function AppChunk0({ b, standaloneFeed }: { b: GlobeApi; standaloneFeed: boolean }) {
   const marketSignIn = marketSignInDestination();
   const [mapView] = React.useState(() => new URLSearchParams(window.location.search).get("map"));
   const launchedMap = React.useRef(false);
-  const { activityFeed, activityFilter, adminAllowlistConfigured, adminAudit, adminBusy, adminClaim, adminClaimAll, adminDeleteUser, adminElevationExpiresAt, adminElevationValid, adminError, adminGrant, adminGrantKind, adminLookup, adminLookupUser, adminMessage, adminNote, adminQuery, adminSessionId, adminUsers, adminUsersComplete, adminUsersCursor, adminUsersFilter, authBusy, authError, authMessage, authMode, authUser, chatMessages, checkoutBusy, clearActivityFeed, clearAdminElevation, clearSensitiveAuthState, counter, deviceKeys, dismissSiteTour, exportAead, exportAeadMode, exportAllowUnencrypted, exportArgonMemExp, exportArgonParallel, exportArgonPasses, exportCipher, exportPassphrase, exportPassphrase2, exportS2k, exportS2kIterByte, fetchNearbyMapForTransit, forecastView, generatedPublic, handleActivityFilterChange, handleDeviceSignIn, handleExportPrivateKey, handleGenerateKeypair, handleImportDeviceKey, handleRemoveDeviceKey, isAdmin, isCompactFeed, isFeedPaused, keyGenProfile, keyPassphrase, liveFeedAccess, loadAdminUsers, loadLocalTransit, loadNearbyPaths, loadWeatherFeed, navBarRef, nearbyError, nearbyLocationLabel, nearbyPreview, nearbyRadiusM, nearbyStatus, paymentRequired, refreshDeviceKeys, regPublicKey, registerWithPublicKey, runRateLimitedButtonAction, selectedDeviceFp, selectedDeviceKey, sendChatMessage, setAdminError, setAdminLookupUser, setAdminMessage, setAdminNote, setAdminQuery, setAdminSessionId, setAdminUsers, setAdminUsersFilter, setAuthError, setAuthMessage, setAuthMode, setExportAead, setExportAeadMode, setExportAllowUnencrypted, setExportArgonMemExp, setExportArgonParallel, setExportArgonPasses, setExportCipher, setExportPassphrase, setExportPassphrase2, setExportS2k, setExportS2kIterByte, setForecastView, setIsCompactFeed, setIsFeedPaused, setKeyGenProfile, setKeyPassphrase, setRegPublicKey, setSelectedDeviceFp, setShowActivityMenu, setShowAdminPanel, setShowAuthPanel, setShowImportDevice, setShowMenu, setShowNearbyPanel, setShowTransitPanel, setShowWeatherForecast, setShowWeatherPanel, setSocketStatus, showActivityMenu, showAdminPanel, showAuthPanel, showImportDevice, showNearbyPanel, showSiteTour, showTransitPanel, showWeatherForecast, showWeatherPanel, socket, socketStatus, startTransitCheckout, transitDistanceM, transitError, transitLocationLabel, transitPreview, transitStatus, unlockAdminPrivileges, weatherError, weatherFeed, weatherGlow, weatherStatus } = b;
+  const { activityFeed, activityFilter, adminAllowlistConfigured, adminAudit, adminBusy, adminClaim, adminClaimAll, adminDeleteUser, adminElevationExpiresAt, adminElevationValid, adminError, adminGrant, adminGrantKind, adminLookup, adminLookupUser, adminMessage, adminNote, adminQuery, adminSessionId, adminUsers, adminUsersComplete, adminUsersCursor, adminUsersFilter, authBusy, authError, authMessage, authMode, authUser, chatMessages, checkoutBusy, clearActivityFeed, clearAdminElevation, clearSensitiveAuthState, counter, deviceKeys, dismissSiteTour, exportAead, exportAeadMode, exportAllowUnencrypted, exportArgonMemExp, exportArgonParallel, exportArgonPasses, exportCipher, exportPassphrase, exportPassphrase2, exportS2k, exportS2kIterByte, fetchNearbyMapForTransit, forecastView, generatedPublic, handleActivityFilterChange, handleDeviceSignIn, handleExportPrivateKey, handleGenerateKeypair, handleImportDeviceKey, handleRemoveDeviceKey, isAdmin, isCompactFeed, isFeedPaused, keyGenProfile, keyPassphrase, liveFeedAccess, loadAdminUsers, loadLocalTransit, loadNearbyPaths, loadWeatherFeed, navBarRef, nearbyError, nearbyLocationLabel, nearbyPreview, nearbyRadiusM, nearbyStatus, nearbyUsesNetwork, paymentRequired, refreshDeviceKeys, regPublicKey, registerWithPublicKey, runRateLimitedButtonAction, selectedDeviceFp, selectedDeviceKey, sendChatMessage, setAdminError, setAdminLookupUser, setAdminMessage, setAdminNote, setAdminQuery, setAdminSessionId, setAdminUsers, setAdminUsersFilter, setAuthError, setAuthMessage, setAuthMode, setExportAead, setExportAeadMode, setExportAllowUnencrypted, setExportArgonMemExp, setExportArgonParallel, setExportArgonPasses, setExportCipher, setExportPassphrase, setExportPassphrase2, setExportS2k, setExportS2kIterByte, setForecastView, setIsCompactFeed, setIsFeedPaused, setKeyGenProfile, setKeyPassphrase, setRegPublicKey, setSelectedDeviceFp, setShowActivityMenu, setShowAdminPanel, setShowAuthPanel, setShowImportDevice, setShowMenu, setShowNearbyPanel, setShowTransitPanel, setShowWeatherForecast, setShowWeatherPanel, setSocketStatus, showActivityMenu, showAdminPanel, showAuthPanel, showImportDevice, showNearbyPanel, showSiteTour, showTransitPanel, showWeatherForecast, showWeatherPanel, socket, socketStatus, startTransitCheckout, transitDistanceM, transitError, transitLocationLabel, transitPreview, transitStatus, transitUsesNetwork, unlockAdminPrivileges, weatherError, weatherFeed, weatherGlow, weatherStatus } = b;
   React.useEffect(() => {
     if (launchedMap.current) return;
     launchedMap.current = true;
@@ -1264,18 +1290,19 @@ export function AppChunk0({ b, standaloneFeed }: { b: GlobeApi; standaloneFeed: 
           windowControls={{
             title: "Local transit",
             details: transitStatus === "ready" && transitPreview
-              ? `${transitLocationLabel} · ${transitPreview.lat.toFixed(5)}, ${transitPreview.lng.toFixed(5)} · ${transitPreview.maxDistanceM} m`
-              : "Routes & stops near you",
+              ? `${transitLocationLabel} · ${transitPreview.lat.toFixed(transitUsesNetwork ? 2 : 5)}, ${transitPreview.lng.toFixed(transitUsesNetwork ? 2 : 5)} · ${transitPreview.maxDistanceM} m`
+              : transitLocationLabel || "Routes & stops near you",
             href: "/?map=transit",
             standalone: mapView === "transit",
             onClose: () => runRateLimitedButtonAction("transit-close", () => setShowTransitPanel(false)),
           }}
         >
-          <div className="map-location-tools nearby-footer-actions">
-            <button type="button" disabled={transitStatus === "loading"} onClick={() => { void loadLocalTransit(false, transitDistanceM, null); }}>
-              Use saved or device location
-            </button>
-          </div>
+          <MapLocationControls
+            loading={transitStatus === "loading"}
+            usesNetwork={transitUsesNetwork}
+            onDeviceOrSaved={() => { void loadLocalTransit(false, transitDistanceM, null); }}
+            onNetwork={() => { void loadLocalTransit(false, transitDistanceM, "network"); }}
+          />
 
           {transitStatus === "loading" && (
             <div className="nearby-loading">Loading local transit...</div>
@@ -1352,18 +1379,19 @@ export function AppChunk0({ b, standaloneFeed }: { b: GlobeApi; standaloneFeed: 
           windowControls={{
             title: "Nearby map",
             details: nearbyStatus === "ready" && nearbyPreview
-              ? `${nearbyLocationLabel} · ${nearbyPreview.lat.toFixed(5)}, ${nearbyPreview.lng.toFixed(5)} · ${nearbyPreview.radiusM} m`
-              : "Local streets & paths",
+              ? `${nearbyLocationLabel} · ${nearbyPreview.lat.toFixed(nearbyUsesNetwork ? 2 : 5)}, ${nearbyPreview.lng.toFixed(nearbyUsesNetwork ? 2 : 5)} · ${nearbyPreview.radiusM} m`
+              : nearbyLocationLabel || "Local streets & paths",
             href: "/?map=nearby",
             standalone: mapView === "nearby",
             onClose: () => runRateLimitedButtonAction("nearby-close", () => setShowNearbyPanel(false)),
           }}
         >
-          <div className="map-location-tools nearby-footer-actions">
-            <button type="button" disabled={nearbyStatus === "loading"} onClick={() => { void loadNearbyPaths(false, nearbyRadiusM, true, null); }}>
-              Use saved or device location
-            </button>
-          </div>
+          <MapLocationControls
+            loading={nearbyStatus === "loading"}
+            usesNetwork={nearbyUsesNetwork}
+            onDeviceOrSaved={() => { void loadNearbyPaths(false, nearbyRadiusM, true, null); }}
+            onNetwork={() => { void loadNearbyPaths(false, nearbyRadiusM, false, "network"); }}
+          />
 
           {nearbyStatus === "loading" && (
             <div className="nearby-loading">Tracing nearby streets...</div>

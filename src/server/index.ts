@@ -4701,6 +4701,25 @@ const worker = {
       );
     }
 
+    if (url.pathname === "/api/location/network") {
+      if (!isReadApiMethod(request)) return methodNotAllowedResponse();
+
+      // Use the edge's estimate for this request. Ignore caller-supplied locations.
+      const { latitude, longitude, city } = request.cf ?? {};
+      const lat = parseBoundedCoordinate(typeof latitude === "string" ? latitude : undefined, -90, 90);
+      const lng = parseBoundedCoordinate(typeof longitude === "string" ? longitude : undefined, -180, 180);
+      const headers = { "cache-control": "private, no-store" };
+      const response = lat === null || lng === null
+        ? jsonResponse({ error: "network_location_unavailable" }, { status: 404, headers })
+        : jsonResponse({
+            latitude: Number(lat.toFixed(2)),
+            longitude: Number(lng.toFixed(2)),
+            city: limitText(typeof city === "string" ? city : undefined, 80),
+          }, { headers });
+
+      return withoutResponseBodyForHead(request, response);
+    }
+
     if (url.pathname === "/api/nearby-paths") {
       if (!isReadApiMethod(request)) {
         return methodNotAllowedResponse();

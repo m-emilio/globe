@@ -5944,8 +5944,20 @@ button[aria-busy="true"],
 }
 
 .map-location-tools {
+  flex-wrap: wrap;
   padding: 8px 12px;
   border-bottom: 1px solid rgba(0, 217, 255, 0.18);
+}
+
+.map-location-tools button {
+  min-height: var(--touch-min);
+}
+
+.map-location-note {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
 }
 
 .nearby-map-pin {
