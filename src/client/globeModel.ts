@@ -1384,26 +1384,31 @@ export function describeWeatherCode(code: number) {
 export let lastGeoRequestAt = 0;
 
 
-export function getBrowserPosition(timeoutMs = 5000) {
-  return new Promise<GeolocationPosition>((resolve, reject) => {
+let precisePositionRequest: Promise<GeolocationPosition> | null = null;
+
+export function getBrowserPosition(timeoutMs = 5000, precise = false) {
+  if (precise && precisePositionRequest) return precisePositionRequest;
+  const request = new Promise<GeolocationPosition>((resolve, reject) => {
     if (!navigator.geolocation) {
       reject(new Error("Geolocation unavailable"));
       return;
     }
     const now = Date.now();
-    if (now - lastGeoRequestAt < GEO_REQUEST_MIN_MS) {
+    if (!precise && now - lastGeoRequestAt < GEO_REQUEST_MIN_MS) {
       reject(new Error("Location request throttled — try again in a moment."));
       return;
     }
     lastGeoRequestAt = now;
 
     navigator.geolocation.getCurrentPosition(resolve, reject, {
-      enableHighAccuracy: false,
+      enableHighAccuracy: precise,
       timeout: Math.min(Math.max(timeoutMs, 1_000), 15_000),
-      // Prefer a recent cached fix to reduce permission churn / battery
-      maximumAge: 10 * 60 * 1000,
+      maximumAge: precise ? 30_000 : 10 * 60 * 1000,
     });
   });
+  if (!precise) return request;
+  precisePositionRequest = request.finally(() => { precisePositionRequest = null; });
+  return precisePositionRequest;
 }
 
 

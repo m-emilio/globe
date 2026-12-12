@@ -5782,7 +5782,6 @@ button[aria-busy="true"],
 
 .transit-nearby-map-wrap .nearby-map-canvas {
   width: 100%;
-  min-height: 200px;
   aspect-ratio: 1 / 1;
 }
 
@@ -5913,6 +5912,80 @@ button[aria-busy="true"],
 
 .nearby-panel-header:active {
   cursor: grabbing;
+}
+
+.map-window-header {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+.map-window-header > div:first-child {
+  flex: 1 1 145px;
+  min-width: 0;
+}
+
+.map-window-header .activity-header-actions {
+  flex-wrap: wrap;
+  flex-shrink: 1;
+}
+
+.map-window-content {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.map-window-content .nearby-panel-body,
+.map-window-content .transit-panel-body {
+  overflow: visible;
+}
+
+.map-location-tools {
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border-bottom: 1px solid rgba(0, 217, 255, 0.18);
+}
+
+.map-location-tools button {
+  min-height: var(--touch-min);
+}
+
+.map-location-note {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.nearby-map-pin {
+  position: absolute;
+  width: 44px;
+  height: 44px;
+  transform: translate(-50%, -50%);
+  border: 0;
+  border-radius: 50%;
+  padding: 0;
+  background: transparent;
+  cursor: grab;
+  touch-action: none;
+}
+
+.nearby-map-pin:active {
+  cursor: grabbing;
+}
+
+.nearby-map-pin:focus-visible {
+  outline: 3px solid #74c0fc;
+}
+
+.nearby-map-pin-hint {
+  margin: 0;
+  padding: 7px 10px;
+  color: #c0cbd6;
+  font-size: 12px;
 }
 
 .nearby-panel-header h3 {

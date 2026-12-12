@@ -13,6 +13,13 @@ type FloatingChromeProps = HTMLAttributes<HTMLDivElement> & {
   children: ReactNode;
   /** Extra class names merged with floating-chrome */
   className?: string;
+  windowControls?: {
+    title: string;
+    details: string;
+    onClose: () => void;
+    href: string;
+    standalone?: boolean;
+  };
 };
 
 type DragState = {
@@ -29,6 +36,8 @@ type ResizeState = {
   startY: number;
   origWidth: number;
   origHeight: number;
+  left: number;
+  bottom: number;
 };
 
 /** Only start a drag from these chrome surfaces — never from scrollable body content. */
@@ -55,6 +64,7 @@ export function FloatingChrome({
   className = "",
   style,
   onPointerDown,
+  windowControls,
   ...rest
 }: FloatingChromeProps) {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -69,11 +79,24 @@ export function FloatingChrome({
   );
 
   const isMinimized = className.includes("un-panel-minimized");
+  const hasWindowControls = Boolean(windowControls);
+  const [expanded, setExpanded] = useState(Boolean(windowControls?.standalone));
+  const resizeMapWindow = useCallback((left: number, bottom: number, width: number, height: number) => {
+    const maxWidth = Math.max(1, window.innerWidth - 16);
+    const maxHeight = Math.max(1, window.innerHeight - 16);
+    const nextWidth = Math.min(maxWidth, Math.max(240, width));
+    const nextHeight = Math.min(maxHeight, Math.max(160, height));
+    setSize({ width: nextWidth, height: nextHeight });
+    setPos({
+      left: Math.min(Math.max(8, left), window.innerWidth - nextWidth - 8),
+      top: Math.min(Math.max(8, bottom - nextHeight), window.innerHeight - nextHeight - 8),
+    });
+  }, []);
 
   const onDragPointerDown = useCallback(
     (e: ReactPointerEvent<HTMLDivElement>) => {
       onPointerDown?.(e);
-      if (e.defaultPrevented) return;
+      if (e.defaultPrevented || expanded) return;
       if (e.button !== 0) return;
 
       const target = e.target;
@@ -108,11 +131,11 @@ export function FloatingChrome({
       // Keep default touch scrolling behavior elsewhere; only prevent text selection while dragging
       e.preventDefault();
     },
-    [onPointerDown],
+    [onPointerDown, expanded],
   );
 
   const onResizePointerDown = useCallback(
-    (e: ReactPointerEvent<HTMLDivElement>) => {
+    (e: ReactPointerEvent<HTMLElement>) => {
       e.stopPropagation();
       e.preventDefault();
       if (e.button !== 0) return;
@@ -128,6 +151,8 @@ export function FloatingChrome({
         startY: e.clientY,
         origWidth: rect.width,
         origHeight: rect.height,
+        left: rect.left,
+        bottom: rect.bottom,
       };
 
       // Keep position stable while resizing (switch to left/top anchors)
@@ -160,8 +185,8 @@ export function FloatingChrome({
         const dy = e.clientY - startY;
         const width = el?.getBoundingClientRect().width ?? 200;
         const height = el?.getBoundingClientRect().height ?? 120;
-        const maxLeft = Math.max(0, window.innerWidth - Math.min(width, 80));
-        const maxTop = Math.max(0, window.innerHeight - Math.min(height, 48));
+        const maxLeft = Math.max(0, window.innerWidth - (hasWindowControls ? width : Math.min(width, 80)));
+        const maxTop = Math.max(0, window.innerHeight - (hasWindowControls ? height : Math.min(height, 48)));
         setPos({
           left: Math.min(Math.max(0, origLeft + dx), maxLeft),
           top: Math.min(Math.max(0, origTop + dy), maxTop),
@@ -171,7 +196,11 @@ export function FloatingChrome({
 
       if (resizeRef.current && e.pointerId === resizeRef.current.pointerId) {
         e.preventDefault();
-        const { startX, startY, origWidth, origHeight } = resizeRef.current;
+        const { startX, startY, origWidth, origHeight, left, bottom } = resizeRef.current;
+        if (hasWindowControls) {
+          resizeMapWindow(left, bottom, origWidth + e.clientX - startX, origHeight + startY - e.clientY);
+          return;
+        }
         const minW = 220;
         const minH = 140;
         // Leave room so the panel never leaves the viewport
@@ -208,7 +237,20 @@ export function FloatingChrome({
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);
     };
-  }, []);
+  }, [hasWindowControls, resizeMapWindow]);
+
+  useEffect(() => {
+    if (!hasWindowControls || expanded || !pos) return;
+    const keepOnScreen = () => {
+      const rect = rootRef.current?.getBoundingClientRect();
+      if (rect && (rect.right > window.innerWidth || rect.bottom > window.innerHeight)) {
+        resizeMapWindow(rect.left, rect.bottom, rect.width, rect.height);
+      }
+    };
+    keepOnScreen();
+    window.addEventListener("resize", keepOnScreen);
+    return () => window.removeEventListener("resize", keepOnScreen);
+  }, [expanded, hasWindowControls, pos, resizeMapWindow]);
 
   const mergedStyle: CSSProperties = {
     ...style,
@@ -237,6 +279,18 @@ export function FloatingChrome({
               }),
         }
       : null),
+    ...(expanded ? {
+      top: "max(8px, var(--safe-top))",
+      right: "max(8px, var(--safe-right))",
+      bottom: "max(8px, var(--safe-bottom))",
+      left: "max(8px, var(--safe-left))",
+      width: "auto",
+      height: "auto",
+      maxWidth: "none",
+      maxHeight: "none",
+      margin: 0,
+      zIndex: 1220,
+    } : null),
   };
 
   return (
@@ -247,9 +301,65 @@ export function FloatingChrome({
       {...rest}
       style={mergedStyle}
       onPointerDown={onDragPointerDown}
+      onKeyDown={(event) => {
+        rest.onKeyDown?.(event);
+        if (event.defaultPrevented || !windowControls || windowControls.standalone || event.key !== "Escape") return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (expanded) setExpanded(false);
+        else windowControls.onClose();
+      }}
     >
-      {children}
-      {!isMinimized && (
+      {windowControls ? (
+        <>
+          <div className="nearby-panel-header map-window-header">
+            <div>
+              <h3>{windowControls.title}</h3>
+              <span>{windowControls.details}</span>
+            </div>
+            <div className="activity-header-actions">
+              {!expanded && (
+                <button type="button" className="activity-window-action activity-resize-handle"
+                  aria-label={`Resize ${windowControls.title}`}
+                  title="Drag or use arrow keys to resize. Home resets."
+                  onPointerDown={onResizePointerDown}
+                  onKeyDown={(event) => {
+                    if (event.key === "Home") {
+                      event.preventDefault();
+                      setPos(null);
+                      setSize(null);
+                      return;
+                    }
+                    const dw = event.key === "ArrowRight" ? 32 : event.key === "ArrowLeft" ? -32 : 0;
+                    const dh = event.key === "ArrowUp" ? 32 : event.key === "ArrowDown" ? -32 : 0;
+                    const rect = rootRef.current?.getBoundingClientRect();
+                    if ((!dw && !dh) || !rect) return;
+                    event.preventDefault();
+                    resizeMapWindow(rect.left, rect.bottom, rect.width + dw, rect.height + dh);
+                  }}
+                >⤢</button>
+              )}
+              {windowControls.standalone ? (
+                <a className="activity-window-action activity-globe-link" href="/">← Globe</a>
+              ) : (
+                <a className="activity-window-action" href={windowControls.href} target="_blank"
+                  rel="noopener noreferrer" aria-label={`Open ${windowControls.title} in new tab`} title="New tab"
+                ><i className="activity-popout-icon" aria-hidden="true" /></a>
+              )}
+              <button type="button" className="activity-window-action"
+                aria-label={expanded ? "Restore map window size" : "Make map window full screen"}
+                onClick={() => setExpanded((value) => !value)}
+                title={expanded ? "Restore size" : "Full screen"}
+              >{expanded ? "▣" : "⛶"}</button>
+              <button type="button" className="activity-close-btn"
+                aria-label={`Close ${windowControls.title}`} onClick={windowControls.onClose}
+              >×</button>
+            </div>
+          </div>
+          <div className="map-window-content">{children}</div>
+        </>
+      ) : children}
+      {!isMinimized && !windowControls && (
         <div
           className="floating-chrome-resize"
           onPointerDown={onResizePointerDown}

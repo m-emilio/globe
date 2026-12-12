@@ -3281,7 +3281,7 @@ async function getTransitNearbyPreview(request: Request, url: URL, env: Env) {
     ),
   );
 
-  const cacheKey = `${lat.toFixed(4)}:${lon.toFixed(4)}:${maxDistanceM}`;
+  const cacheKey = `${lat.toFixed(5)}:${lon.toFixed(5)}:${maxDistanceM}`;
   const cached = TRANSIT_CACHE.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     return jsonResponse(cached.payload, {
@@ -3393,7 +3393,7 @@ async function getNearbyPathsPreview(request: Request, url: URL, env: Env) {
 
   const { lat, lng, radiusM } = query;
   // Higher precision cache key so small moves update geometry
-  const cacheKey = `${lat.toFixed(4)}:${lng.toFixed(4)}:${radiusM}`;
+  const cacheKey = `${lat.toFixed(5)}:${lng.toFixed(5)}:${radiusM}`;
   const cached = NEARBY_CACHE.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     return jsonResponse(cached.payload, {
@@ -4699,6 +4699,25 @@ const worker = {
         request,
         withSecurityHeaders(privateRes, request),
       );
+    }
+
+    if (url.pathname === "/api/location/network") {
+      if (!isReadApiMethod(request)) return methodNotAllowedResponse();
+
+      // Use the edge's estimate for this request. Ignore caller-supplied locations.
+      const { latitude, longitude, city } = request.cf ?? {};
+      const lat = parseBoundedCoordinate(typeof latitude === "string" ? latitude : undefined, -90, 90);
+      const lng = parseBoundedCoordinate(typeof longitude === "string" ? longitude : undefined, -180, 180);
+      const headers = { "cache-control": "private, no-store" };
+      const response = lat === null || lng === null
+        ? jsonResponse({ error: "network_location_unavailable" }, { status: 404, headers })
+        : jsonResponse({
+            latitude: Number(lat.toFixed(2)),
+            longitude: Number(lng.toFixed(2)),
+            city: limitText(typeof city === "string" ? city : undefined, 80),
+          }, { headers });
+
+      return withoutResponseBodyForHead(request, response);
     }
 
     if (url.pathname === "/api/nearby-paths") {

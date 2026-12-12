@@ -90,6 +90,8 @@ import {
   sortPkiCves,
 } from "./globeModel";
 
+type MapLocationChoice = "network" | { latitude: number; longitude: number } | null;
+
 export function useGlobeApp() {
 const isTradePulsePreview = getIsTradePulsePreview();
   const marketSignIn = marketSignInDestination();
@@ -210,6 +212,12 @@ const isTradePulsePreview = getIsTradePulsePreview();
       isSelf?: boolean;
     }>
   >([]);
+  const nearbyRequest = useRef(0);
+  const transitRequest = useRef(0);
+  const [nearbyLocationChoice, setNearbyLocationChoice] = useState<MapLocationChoice>(null);
+  const [transitLocationChoice, setTransitLocationChoice] = useState<MapLocationChoice>(null);
+  const [nearbyLocationLabel, setNearbyLocationLabel] = useState("");
+  const [transitLocationLabel, setTransitLocationLabel] = useState("");
   const [showNearbyPanel, setShowNearbyPanel] = useState(false);
   const [nearbyStatus, setNearbyStatus] = useState<NearbyStatus>("idle");
   const [nearbyPreview, setNearbyPreview] = useState<NearbyPathsPreview | null>(
@@ -1237,6 +1245,12 @@ const isTradePulsePreview = getIsTradePulsePreview();
           ? "Logged out of all sessions. Device key still on this browser for next sign-in."
           : "Logged out. Session cleared. Device key still on this browser for next sign-in (clear site data to remove keys).",
       );
+      transitRequest.current++;
+      nearbyRequest.current++;
+      setTransitLocationChoice(null);
+      setNearbyLocationChoice(null);
+      setTransitLocationLabel("");
+      setNearbyLocationLabel("");
       setTransitPreview(null);
       setTransitStatus("idle");
       setNearbyPreview(null);
@@ -1534,7 +1548,7 @@ const isTradePulsePreview = getIsTradePulsePreview();
   }, []);
 
   const resolveUserCoordinates = useCallback(
-    async (timeoutMs = 5000) => {
+    async (timeoutMs = 5000, precise = false) => {
       // Manual / address override always wins for transit / nearby / weather
       if (locationPref.mode === "manual" || locationPref.mode === "address") {
         return {
@@ -1549,17 +1563,16 @@ const isTradePulsePreview = getIsTradePulsePreview();
       }
 
       try {
-        const position = await getBrowserPosition(timeoutMs);
+        const position = await getBrowserPosition(timeoutMs, precise);
         const latitude = clampCoord(position.coords.latitude, -90, 90);
         const longitude = clampCoord(position.coords.longitude, -180, 180);
         // Remember last successful browser fix for menu display / fallback
         // (avoid setState churn when coordinates did not change)
         setLocationPref((prev) => {
-          if (
-            prev.mode === "browser" &&
+          if (prev.mode !== "browser" || (
             Math.abs(prev.latitude - latitude) < 1e-5 &&
             Math.abs(prev.longitude - longitude) < 1e-5
-          ) {
+          )) {
             return prev;
           }
           const next: LocationPreference = {
@@ -1574,7 +1587,9 @@ const isTradePulsePreview = getIsTradePulsePreview();
         return {
           latitude,
           longitude,
-          label: "Your location",
+          label: precise && Number.isFinite(position.coords.accuracy)
+            ? `Device location · ±${Math.ceil(position.coords.accuracy)} m`
+            : "Your location",
         };
       } catch {
         // Prefer last known coords over hard-coded NYC when available
@@ -1589,8 +1604,11 @@ const isTradePulsePreview = getIsTradePulsePreview();
           return {
             latitude: locationPref.latitude,
             longitude: locationPref.longitude,
-            label: locationPref.label || "Last known location",
+            label: precise ? "Last known device location" : locationPref.label || "Last known location",
           };
+        }
+        if (precise) {
+          throw new Error("Device location unavailable. Try the network estimate or choose coordinates or an address in Globe’s menu.");
         }
         return {
           latitude: DEFAULT_WEATHER_LOCATION.latitude,
@@ -1602,6 +1620,32 @@ const isTradePulsePreview = getIsTradePulsePreview();
     [locationPref],
   );
 
+  const resolveMapLocation = async (choice: MapLocationChoice) => {
+    if (choice === null) return resolveUserCoordinates(10_000, true);
+    if (choice !== "network") return { ...choice, label: "Pinned location" };
+
+    try {
+      const response = await fetch("/api/location/network", {
+        credentials: "omit",
+        cache: "no-store",
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (!response.ok) throw new Error();
+      const data = await response.json() as { latitude?: unknown; longitude?: unknown; city?: unknown };
+      const latitude = parseFiniteCoord(data.latitude, -90, 90);
+      const longitude = parseFiniteCoord(data.longitude, -180, 180);
+      if (latitude === null || longitude === null) throw new Error();
+      const city = typeof data.city === "string" ? data.city.trim() : "";
+      return {
+        latitude,
+        longitude,
+        label: city ? `Approximate network location · ${city}` : "Approximate network location",
+      };
+    } catch {
+      throw new Error("No network estimate is available. Use device location or a saved location.");
+    }
+  };
+
   const requestBrowserLocation = useCallback(async () => {
     setLocationBusy(true);
     setLocationMessage("");
@@ -1609,7 +1653,7 @@ const isTradePulsePreview = getIsTradePulsePreview();
       if (!navigator.geolocation) {
         throw new Error("This browser does not support geolocation.");
       }
-      const position = await getBrowserPosition(10_000);
+      const position = await getBrowserPosition(10_000, true);
       const latitude = clampCoord(position.coords.latitude, -90, 90);
       const longitude = clampCoord(position.coords.longitude, -180, 180);
       applyLocationPreference({
@@ -1716,7 +1760,7 @@ const isTradePulsePreview = getIsTradePulsePreview();
   }, [locationDraftAddress, applyLocationPreference]);
 
   const nearbySessionKey = (latitude: number, longitude: number, radiusM: number) =>
-    `globe-nearby-v8:${clampCoord(latitude, -90, 90).toFixed(4)}:${clampCoord(longitude, -180, 180).toFixed(4)}:${Math.round(radiusM)}`;
+    `globe-nearby-v9:${clampCoord(latitude, -90, 90).toFixed(5)}:${clampCoord(longitude, -180, 180).toFixed(5)}:${Math.round(radiusM)}`;
 
   const readNearbySessionCache = (
     latitude: number,
@@ -1823,7 +1867,10 @@ const isTradePulsePreview = getIsTradePulsePreview();
     closeMenu = true,
     radiusM = nearbyRadiusM,
     forceRefresh = false,
+    choice?: MapLocationChoice,
   ) => {
+    const request = ++nearbyRequest.current;
+    if (choice !== undefined) setNearbyLocationChoice(choice);
     // Open immediately — do not depend on the global button rate limiter succeeding twice
     setShowNearbyPanel(true);
     if (closeMenu) {
@@ -1831,58 +1878,23 @@ const isTradePulsePreview = getIsTradePulsePreview();
     }
     setNearbyStatus("loading");
     setNearbyError("");
+    setNearbyLocationLabel("");
 
     const clampedRadius = Math.min(1500, Math.max(250, Math.round(radiusM)));
     setNearbyRadiusM(clampedRadius);
 
     try {
-      // Wait for real GPS — do NOT race a short default (wrong city → empty map)
-      let location: {
-        latitude: number;
-        longitude: number;
-        label: string;
-      };
-      try {
-        // 4s geo budget — maps should not wait 8s on GPS alone
-        location = await resolveUserCoordinates(4000);
-      } catch {
-        location = {
-          latitude: DEFAULT_WEATHER_LOCATION.latitude,
-          longitude: DEFAULT_WEATHER_LOCATION.longitude,
-          label: DEFAULT_WEATHER_LOCATION.label,
-        };
-      }
-
-      // Request the full selected radius (server tiles OSM to fill the ring)
-      const data = await fetchNearbyPathsAt(
-        location.latitude,
-        location.longitude,
-        clampedRadius,
-        { allowCache: !forceRefresh },
-      );
+      const location = await resolveMapLocation(choice === undefined ? nearbyLocationChoice : choice);
+      if (request !== nearbyRequest.current) return;
+      setNearbyLocationLabel(location.label);
+      const data = await fetchNearbyPathsAt(location.latitude, location.longitude, clampedRadius, {
+        allowCache: !forceRefresh,
+      });
+      if (request !== nearbyRequest.current) return;
       setNearbyPreview(data);
       setNearbyStatus("ready");
-
-      // Optional refinement if GPS improves (non-blocking)
-      void resolveUserCoordinates(5000).then(async (precise) => {
-        const dLat = Math.abs(precise.latitude - location.latitude);
-        const dLng = Math.abs(precise.longitude - location.longitude);
-        if (dLat < 0.0015 && dLng < 0.0015) {
-          return;
-        }
-        try {
-          const upgraded = await fetchNearbyPathsAt(
-            precise.latitude,
-            precise.longitude,
-            clampedRadius,
-            { allowCache: true },
-          );
-          setNearbyPreview(upgraded);
-        } catch {
-          // keep first successful result
-        }
-      });
     } catch (error) {
+      if (request !== nearbyRequest.current) return;
       setNearbyError(
         error instanceof Error
           ? error.message
@@ -1895,19 +1907,25 @@ const isTradePulsePreview = getIsTradePulsePreview();
   const loadLocalTransit = async (
     closeMenu = true,
     maxDistanceM = transitDistanceM,
+    choice?: MapLocationChoice,
   ) => {
+    const request = ++transitRequest.current;
+    if (choice !== undefined) setTransitLocationChoice(choice);
     setShowTransitPanel(true);
     if (closeMenu) {
       setShowMenu(false);
     }
     setTransitStatus("loading");
     setTransitError("");
+    setTransitLocationLabel("");
 
     const clamped = Math.min(1500, Math.max(150, Math.round(maxDistanceM)));
     setTransitDistanceM(clamped);
 
     try {
-      const location = await resolveUserCoordinates(3000);
+      const location = await resolveMapLocation(choice === undefined ? transitLocationChoice : choice);
+      if (request !== transitRequest.current) return;
+      setTransitLocationLabel(location.label);
       const params = new URLSearchParams({
         lat: String(location.latitude),
         lon: String(location.longitude),
@@ -1915,6 +1933,7 @@ const isTradePulsePreview = getIsTradePulsePreview();
       });
       const response = await authFetch(
         `/api/transit-nearby?${params.toString()}`,
+        { cache: "no-store" },
       );
 
       const payload = (await response.json()) as
@@ -1925,6 +1944,7 @@ const isTradePulsePreview = getIsTradePulsePreview();
             code?: string;
           };
 
+      if (request !== transitRequest.current) return;
       if (
         response.status === 401 ||
         response.status === 402 ||
@@ -1935,7 +1955,6 @@ const isTradePulsePreview = getIsTradePulsePreview();
           error?: string;
           code?: string;
         };
-        setShowTransitPanel(true);
         setTransitStatus("error");
         if (response.status === 401) {
           setShowAuthPanel(true);
@@ -1970,6 +1989,7 @@ const isTradePulsePreview = getIsTradePulsePreview();
       setTransitPreview(payload);
       setTransitStatus("ready");
     } catch (error) {
+      if (request !== transitRequest.current) return;
       setTransitError(
         error instanceof Error ? error.message : "Local transit unavailable",
       );
@@ -3383,7 +3403,7 @@ const isTradePulsePreview = getIsTradePulsePreview();
     ...pkiGlobeArcs,
     ...contractsGlobeArcs,
   ];
-  return { activityFeed, activityFilter, connectionSignals, adminAllowlistConfigured, adminAudit, adminBusy, adminClaim, adminClaimAll, adminDeleteUser, adminElevationExpiresAt, adminElevationValid, adminError, adminGrant, adminGrantKind, adminLookup, adminLookupUser, adminMessage, adminNote, adminQuery, adminSessionId, adminUsers, adminUsersComplete, adminUsersCursor, adminUsersFilter, applyLocationPreference, applyManualLocation, authBusy, authError, authMessage, authMode, authUser, chatMessages, checkoutBusy, clearActivityFeed, clearAdminElevation, clearSensitiveAuthState, closeContractsHub, closePkiHub, closeUnHub, comtradeError, comtradePreview, comtradeSections, comtradeStatus, comtradeValueMode, contractsError, contractsLayerOn, contractsPreview, contractsStatus, counter, deviceKeys, disableUnGlobalLayer, dismissSiteTour, enabledComtradeSectionCount, enabledTradePulseLayerCount, enabledUnGlobalSectionCount, exportAead, exportAeadMode, exportAllowUnencrypted, exportArgonMemExp, exportArgonParallel, exportArgonPasses, exportCipher, exportPassphrase, exportPassphrase2, exportS2k, exportS2kIterByte, fetchNearbyMapForTransit, forecastView, generatedPublic, globeChoroplethRegions, globeHeatZones, globeMarkerColor, globeOverlayMarkers, globeOverlayRoutes, handleActivityFilterChange, handleDeviceSignIn, handleExportPrivateKey, handleGenerateKeypair, handleImportDeviceKey, handleRemoveDeviceKey, isAdmin, isCompactFeed, isFeedPaused, isPkiPanelMinimized, isTradePulsePanelMinimized, isUnGlobalPanelMinimized, isUnodcPanelMinimized, keyGenProfile, keyPassphrase, liveFeedAccess, loadAdminUsers, loadComtradePreview, loadLocalTransit, loadNearbyPaths, loadPkiVulns, loadSamContracts, loadTradePulsePreview, loadUnGlobalPreview, loadUnodcHotspots, loadWeatherFeed, locationBusy, locationDraftAddress, locationDraftLabel, locationDraftLat, locationDraftLng, locationMessage, locationPref, logout, lookupAddressLocation, navBarRef, nearbyError, nearbyPreview, nearbyRadiusM, nearbyStatus, openAdminPanel, openContractsHub, openPkiHub, openUnHub, paymentRequired, pkiArcSelection, pkiCatalog, pkiCategory, pkiDensity, pkiError, pkiFocusCve, pkiGlobeArcs, pkiPreview, pkiSeverities, pkiShowMap, pkiSort, pkiStatus, pkiVisibleCves, positions, refreshDeviceKeys, regPublicKey, registerWithPublicKey, requestBrowserLocation, runRateLimitedButtonAction, selectTradePulsePeriod, selectedDeviceFp, selectedDeviceKey, sendChatMessage, setAdminError, setAdminLookupUser, setAdminMessage, setAdminNote, setAdminQuery, setAdminSessionId, setAdminUsers, setAdminUsersFilter, setAuthError, setAuthMessage, setAuthMode, setContractsLayerOn, setExportAead, setExportAeadMode, setExportAllowUnencrypted, setExportArgonMemExp, setExportArgonParallel, setExportArgonPasses, setExportCipher, setExportPassphrase, setExportPassphrase2, setExportS2k, setExportS2kIterByte, setForecastView, setIsCompactFeed, setIsFeedPaused, setIsPkiPanelMinimized, setIsTradePulsePanelMinimized, setIsUnGlobalPanelMinimized, setIsUnodcPanelMinimized, setKeyGenProfile, setKeyPassphrase, setLocationDraftAddress, setLocationDraftLabel, setLocationDraftLat, setLocationDraftLng, setLocationMessage, setPkiArcPage, setPkiCatalog, setPkiCategory, setPkiDensity, setPkiFocusCve, setPkiSeverities, setPkiShowMap, setPkiSort, setRegPublicKey, setSelectedDeviceFp, setShowAbout, setShowActivityMenu, setShowAdminPanel, setShowAuthPanel, setShowComtradePanel, setShowImportDevice, setShowMenu, setShowNearbyPanel, setShowPkiPanel, setShowTradePulsePanel, setShowTransitPanel, setShowUnGlobalPanel, setShowUnodcPanel, setShowWeatherForecast, setShowWeatherPanel, setSocketStatus, setUnodcFocusMode, showAbout, showActivityMenu, showAdminPanel, showAuthPanel, showComtradePanel, showContractsHub, showImportDevice, showMenu, showNearbyPanel, showPkiHub, showPkiPanel, showSiteTour, showTradePulsePanel, showTransitPanel, showUnGlobalPanel, showUnHub, showUnodcPanel, showWeatherForecast, showWeatherPanel, socket, socketStatus, startTransitCheckout, toggleAllTradePulseLayers, toggleAllUnGlobalSections, toggleTradePulseLayer, toggleUnGlobalSection, toggleUnodcTheme, tradePulseError, tradePulseLayers, tradePulsePeriod, tradePulsePreview, tradePulseStatus, tradePulseYearOptions, transitDistanceM, transitError, transitPreview, transitStatus, unGlobalError, unGlobalPreview, unGlobalSections, unGlobalStatus, unlockAdminPrivileges, unodcCountryPolygons, unodcError, unodcPreview, unodcStatus, unodcThemes, visibleTradePulseRoutes, visibleUnMissionLocations, weatherError, weatherFeed, weatherGlow, weatherStatus };
+  return { activityFeed, activityFilter, connectionSignals, adminAllowlistConfigured, adminAudit, adminBusy, adminClaim, adminClaimAll, adminDeleteUser, adminElevationExpiresAt, adminElevationValid, adminError, adminGrant, adminGrantKind, adminLookup, adminLookupUser, adminMessage, adminNote, adminQuery, adminSessionId, adminUsers, adminUsersComplete, adminUsersCursor, adminUsersFilter, applyLocationPreference, applyManualLocation, authBusy, authError, authMessage, authMode, authUser, chatMessages, checkoutBusy, clearActivityFeed, clearAdminElevation, clearSensitiveAuthState, closeContractsHub, closePkiHub, closeUnHub, comtradeError, comtradePreview, comtradeSections, comtradeStatus, comtradeValueMode, contractsError, contractsLayerOn, contractsPreview, contractsStatus, counter, deviceKeys, disableUnGlobalLayer, dismissSiteTour, enabledComtradeSectionCount, enabledTradePulseLayerCount, enabledUnGlobalSectionCount, exportAead, exportAeadMode, exportAllowUnencrypted, exportArgonMemExp, exportArgonParallel, exportArgonPasses, exportCipher, exportPassphrase, exportPassphrase2, exportS2k, exportS2kIterByte, fetchNearbyMapForTransit, forecastView, generatedPublic, globeChoroplethRegions, globeHeatZones, globeMarkerColor, globeOverlayMarkers, globeOverlayRoutes, handleActivityFilterChange, handleDeviceSignIn, handleExportPrivateKey, handleGenerateKeypair, handleImportDeviceKey, handleRemoveDeviceKey, isAdmin, isCompactFeed, isFeedPaused, isPkiPanelMinimized, isTradePulsePanelMinimized, isUnGlobalPanelMinimized, isUnodcPanelMinimized, keyGenProfile, keyPassphrase, liveFeedAccess, loadAdminUsers, loadComtradePreview, loadLocalTransit, loadNearbyPaths, loadPkiVulns, loadSamContracts, loadTradePulsePreview, loadUnGlobalPreview, loadUnodcHotspots, loadWeatherFeed, locationBusy, locationDraftAddress, locationDraftLabel, locationDraftLat, locationDraftLng, locationMessage, locationPref, logout, lookupAddressLocation, navBarRef, nearbyError, nearbyLocationLabel, nearbyPreview, nearbyRadiusM, nearbyStatus, nearbyUsesNetwork: nearbyLocationChoice === "network", openAdminPanel, openContractsHub, openPkiHub, openUnHub, paymentRequired, pkiArcSelection, pkiCatalog, pkiCategory, pkiDensity, pkiError, pkiFocusCve, pkiGlobeArcs, pkiPreview, pkiSeverities, pkiShowMap, pkiSort, pkiStatus, pkiVisibleCves, positions, refreshDeviceKeys, regPublicKey, registerWithPublicKey, requestBrowserLocation, runRateLimitedButtonAction, selectTradePulsePeriod, selectedDeviceFp, selectedDeviceKey, sendChatMessage, setAdminError, setAdminLookupUser, setAdminMessage, setAdminNote, setAdminQuery, setAdminSessionId, setAdminUsers, setAdminUsersFilter, setAuthError, setAuthMessage, setAuthMode, setContractsLayerOn, setExportAead, setExportAeadMode, setExportAllowUnencrypted, setExportArgonMemExp, setExportArgonParallel, setExportArgonPasses, setExportCipher, setExportPassphrase, setExportPassphrase2, setExportS2k, setExportS2kIterByte, setForecastView, setIsCompactFeed, setIsFeedPaused, setIsPkiPanelMinimized, setIsTradePulsePanelMinimized, setIsUnGlobalPanelMinimized, setIsUnodcPanelMinimized, setKeyGenProfile, setKeyPassphrase, setLocationDraftAddress, setLocationDraftLabel, setLocationDraftLat, setLocationDraftLng, setLocationMessage, setPkiArcPage, setPkiCatalog, setPkiCategory, setPkiDensity, setPkiFocusCve, setPkiSeverities, setPkiShowMap, setPkiSort, setRegPublicKey, setSelectedDeviceFp, setShowAbout, setShowActivityMenu, setShowAdminPanel, setShowAuthPanel, setShowComtradePanel, setShowImportDevice, setShowMenu, setShowNearbyPanel, setShowPkiPanel, setShowTradePulsePanel, setShowTransitPanel, setShowUnGlobalPanel, setShowUnodcPanel, setShowWeatherForecast, setShowWeatherPanel, setSocketStatus, setUnodcFocusMode, showAbout, showActivityMenu, showAdminPanel, showAuthPanel, showComtradePanel, showContractsHub, showImportDevice, showMenu, showNearbyPanel, showPkiHub, showPkiPanel, showSiteTour, showTradePulsePanel, showTransitPanel, showUnGlobalPanel, showUnHub, showUnodcPanel, showWeatherForecast, showWeatherPanel, socket, socketStatus, startTransitCheckout, toggleAllTradePulseLayers, toggleAllUnGlobalSections, toggleTradePulseLayer, toggleUnGlobalSection, toggleUnodcTheme, tradePulseError, tradePulseLayers, tradePulsePeriod, tradePulsePreview, tradePulseStatus, tradePulseYearOptions, transitDistanceM, transitError, transitLocationLabel, transitPreview, transitStatus, transitUsesNetwork: transitLocationChoice === "network", unGlobalError, unGlobalPreview, unGlobalSections, unGlobalStatus, unlockAdminPrivileges, unodcCountryPolygons, unodcError, unodcPreview, unodcStatus, unodcThemes, visibleTradePulseRoutes, visibleUnMissionLocations, weatherError, weatherFeed, weatherGlow, weatherStatus };
 }
 
 export type GlobeApi = ReturnType<typeof useGlobeApp>;
