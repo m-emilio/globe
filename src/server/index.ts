@@ -3281,7 +3281,7 @@ async function getTransitNearbyPreview(request: Request, url: URL, env: Env) {
     ),
   );
 
-  const cacheKey = `${lat.toFixed(4)}:${lon.toFixed(4)}:${maxDistanceM}`;
+  const cacheKey = `${lat.toFixed(5)}:${lon.toFixed(5)}:${maxDistanceM}`;
   const cached = TRANSIT_CACHE.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     return jsonResponse(cached.payload, {
@@ -3393,7 +3393,7 @@ async function getNearbyPathsPreview(request: Request, url: URL, env: Env) {
 
   const { lat, lng, radiusM } = query;
   // Higher precision cache key so small moves update geometry
-  const cacheKey = `${lat.toFixed(4)}:${lng.toFixed(4)}:${radiusM}`;
+  const cacheKey = `${lat.toFixed(5)}:${lng.toFixed(5)}:${radiusM}`;
   const cached = NEARBY_CACHE.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     return jsonResponse(cached.payload, {

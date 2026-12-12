@@ -34,6 +34,7 @@ type Props = {
   distanceM: number;
   onRadius: (m: number) => void;
   onRefresh: () => void;
+  onPinMove: (latitude: number, longitude: number) => void;
   /** Same fetcher as Nearby traces (session cache friendly). */
   fetchNearbyMap: (
     lat: number,
@@ -136,6 +137,7 @@ export function TransitPanelContent({
   distanceM,
   onRadius,
   onRefresh,
+  onPinMove,
   fetchNearbyMap,
 }: Props) {
   const [view, setView] = useState<TransitViewToggles>(DEFAULT_VIEW);
@@ -388,6 +390,7 @@ export function TransitPanelContent({
               <div className="transit-nearby-map-wrap">
                 <NearbyMap
                   data={mapData}
+                  onPinMove={onPinMove}
                   defaultShowOverlay={true}
                   title={`Transit streets · ${mapData.radiusM}m`}
                   stops={preview.stops.filter(

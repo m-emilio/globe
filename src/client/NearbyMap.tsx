@@ -1,4 +1,4 @@
-import React, { useId, useMemo, useState } from "react";
+import React, { useId, useMemo, useRef, useState } from "react";
 import type { NearbyPathSegment, NearbyPathsPreview } from "../shared";
 
 /** Optional overlay markers (e.g. transit stops on street map). */
@@ -19,6 +19,7 @@ type NearbyMapProps = {
   stops?: NearbyMapStop[];
   /** Feature label for aria / empty state */
   title?: string;
+  onPinMove?: (latitude: number, longitude: number) => void;
 };
 
 type Projected = { x: number; y: number };
@@ -39,6 +40,7 @@ type MapLine = {
 };
 
 const VIEW = 440;
+const NO_STOPS: NearbyMapStop[] = [];
 /** Padding around true radius so ring + scale fit without clipping */
 const PAD = 28;
 
@@ -58,7 +60,7 @@ function projectPoints(
   ring: string;
   scaleBar: { x: number; y: number; width: number; label: string };
   stopPoints: ProjectedStop[];
-  pxPerMeter: number;
+  toCoordinates: (point: Projected) => { latitude: number; longitude: number };
 } {
   // WGS84 local meters (standard equirectangular local approximation)
   const latRad = (centerLat * Math.PI) / 180;
@@ -76,11 +78,19 @@ function projectPoints(
   const pxPerMeter = usable / (2 * halfM);
 
   const toXY = (lat: number, lng: number): Projected => {
-    const eastM = (lng - centerLng) * mLng;
+    const eastM = (((lng - centerLng + 540) % 360) - 180) * mLng;
     const northM = (lat - centerLat) * mLat;
     return {
       x: VIEW / 2 + eastM * pxPerMeter,
       y: VIEW / 2 - northM * pxPerMeter,
+    };
+  };
+  const toCoordinates = ({ x, y }: Projected) => {
+    const lat = centerLat + (VIEW / 2 - y) / (pxPerMeter * mLat);
+    const lng = centerLng + (x - VIEW / 2) / (pxPerMeter * mLng);
+    return {
+      latitude: Math.max(-90, Math.min(90, lat)),
+      longitude: ((lng % 360 + 540) % 360) - 180,
     };
   };
 
@@ -175,7 +185,7 @@ function projectPoints(
     label: `${barMeters} m`,
   };
 
-  return { lines, you, ring, scaleBar, stopPoints, pxPerMeter };
+  return { lines, you, ring, scaleBar, stopPoints, toCoordinates };
 }
 
 function roadWeight(
@@ -201,12 +211,16 @@ export function NearbyMap({
   data,
   className = "",
   defaultShowOverlay = true,
-  stops = [],
+  stops = NO_STOPS,
   title,
+  onPinMove,
 }: NearbyMapProps) {
   // Legend strip optional; radius ring + scale always on for accuracy.
   const [showLegend, setShowLegend] = useState(defaultShowOverlay);
   const uid = useId().replace(/:/g, "");
+  const svgRef = useRef<SVGSVGElement>(null);
+  const drag = useRef<{ id: number; start: Projected } | null>(null);
+  const [draftPin, setDraftPin] = useState<Projected | null>(null);
 
   const projected = useMemo(
     () =>
@@ -219,6 +233,26 @@ export function NearbyMap({
       ),
     [data.paths, data.lat, data.lng, data.radiusM, stops],
   );
+
+  const pin = draftPin ?? projected.you;
+  const pointerPoint = (event: React.PointerEvent<HTMLButtonElement>) => {
+    const matrix = svgRef.current?.getScreenCTM();
+    return matrix ? new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse()) : null;
+  };
+  const dropPoint = (event: React.PointerEvent<HTMLButtonElement>) => {
+    const start = drag.current;
+    if (start?.id !== event.pointerId) return null;
+    const point = pointerPoint(event);
+    if (!point) return null;
+    return {
+      x: Math.min(VIEW - PAD, Math.max(PAD, projected.you.x + point.x - start.start.x)),
+      y: Math.min(VIEW - PAD, Math.max(PAD, projected.you.y + point.y - start.start.y)),
+    };
+  };
+  const commitPin = (point: Projected) => {
+    const { latitude, longitude } = projected.toCoordinates(point);
+    onPinMove?.(latitude, longitude);
+  };
 
   const parks = useMemo(
     () => projected.lines.filter((l) => roadWeight(l.highway, l.kind) === "park"),
@@ -252,6 +286,7 @@ export function NearbyMap({
     <div
       className={`nearby-map ${showLegend ? "nearby-map-overlay-on" : ""} ${className}`.trim()}
     >
+      {onPinMove && <p className="nearby-map-pin-hint">Drag the pin or use the arrow keys on it to search another spot.</p>}
       <div className="nearby-map-canvas">
         <button
           type="button"
@@ -265,6 +300,7 @@ export function NearbyMap({
         </button>
         <svg
           className="nearby-map-svg"
+          ref={svgRef}
           viewBox={`0 0 ${VIEW} ${VIEW}`}
           role="img"
           aria-label={
@@ -413,7 +449,7 @@ export function NearbyMap({
 
             <g
               className="nearby-map-you"
-              transform={`translate(${projected.you.x} ${projected.you.y})`}
+              transform={`translate(${pin.x} ${pin.y})`}
               filter={`url(#${softId})`}
             >
               <circle r="16" className="nearby-map-you-halo" />
@@ -470,6 +506,43 @@ export function NearbyMap({
             </text>
           )}
         </svg>
+        {onPinMove && (
+          <button
+            className="nearby-map-pin"
+            type="button"
+            style={{ left: `${pin.x / VIEW * 100}%`, top: `${pin.y / VIEW * 100}%` }}
+            aria-label="Search location pin. Drag or use arrow keys to move."
+            onPointerDown={(event) => {
+              if (event.button !== 0 || !event.isPrimary) return;
+              const start = pointerPoint(event);
+              if (!start) return;
+              drag.current = { id: event.pointerId, start };
+              event.currentTarget.setPointerCapture(event.pointerId);
+            }}
+            onPointerMove={(event) => {
+              const point = dropPoint(event);
+              if (point) setDraftPin(point);
+            }}
+            onPointerUp={(event) => {
+              const point = dropPoint(event);
+              if (!point) return;
+              drag.current = null;
+              setDraftPin(null);
+              if (Math.hypot(point.x - projected.you.x, point.y - projected.you.y) >= 2) commitPin(point);
+            }}
+            onLostPointerCapture={() => {
+              drag.current = null;
+              setDraftPin(null);
+            }}
+            onKeyDown={(event) => {
+              const dx = event.key === "ArrowRight" ? 20 : event.key === "ArrowLeft" ? -20 : 0;
+              const dy = event.key === "ArrowDown" ? 20 : event.key === "ArrowUp" ? -20 : 0;
+              if (!dx && !dy) return;
+              event.preventDefault();
+              if (!event.repeat) commitPin({ x: pin.x + dx, y: pin.y + dy });
+            }}
+          />
+        )}
         {data.stale && (
           <div className="nearby-map-stale-badge">No live OSM data</div>
         )}
