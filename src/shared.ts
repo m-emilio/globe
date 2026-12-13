@@ -576,6 +576,7 @@ export type SamOpportunityPreview = {
   department: string;
   naics: string;
   naicsLabel: string;
+  psc?: string;
   setAside: string;
   setAsideCode: string;
   url: string;
@@ -619,6 +620,9 @@ export type SamContractsPreview = {
     setAside: string;
     setAsideLabel: string;
     ptype: string;
+    exactNaics?: string;
+    psc?: string;
+    state?: string;
     naics: string[];
     naicsGroup: string;
     activeOnly: boolean;

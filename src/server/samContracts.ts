@@ -272,6 +272,9 @@ type SearchQuery = {
   limit: number;
   setAside: string;
   ptype: string;
+  exactNaics: string;
+  psc: string;
+  state: string;
   naics: string[];
   naicsGroup: string;
   activeOnly: boolean;
@@ -348,11 +351,18 @@ function parseSearchQuery(url: URL): SearchQuery {
   const setAside = sanitizeSetAside(url.searchParams.get("set_aside") || "");
   const ptype = sanitizePtype(url.searchParams.get("ptype") || "");
   const naicsGroup = (url.searchParams.get("naics_group") || "").trim();
+  const rawNaics = url.searchParams.get("exact_naics")?.trim() || "";
+  const rawPsc = url.searchParams.get("psc")?.trim().toUpperCase() || "";
+  const rawState = url.searchParams.get("state")?.trim().toUpperCase() || "";
+  const exactNaics = /^\d{6}$/.test(rawNaics) ? rawNaics : "";
+  const psc = /^[A-Z0-9]{4}$/.test(rawPsc) ? rawPsc : "";
+  const state = /^[A-Z]{2}$/.test(rawState) ? rawState : "";
   const naicsParam = url.searchParams.getAll("naics");
   let naics = sanitizeNaicsList(naicsParam);
   if (naics.length === 0 && naicsGroup && SAM_NAICS_GROUPS[naicsGroup]) {
     naics = sanitizeNaicsList(SAM_NAICS_GROUPS[naicsGroup].codes);
   }
+  if (exactNaics || psc || state || ptype) naics = exactNaics ? [exactNaics] : [];
   const activeOnly =
     url.searchParams.get("active") === "1" ||
     url.searchParams.get("active_only") === "1";
@@ -368,6 +378,9 @@ function parseSearchQuery(url: URL): SearchQuery {
     limit,
     setAside,
     ptype,
+    exactNaics,
+    psc,
+    state,
     naics,
     naicsGroup,
     activeOnly,
@@ -545,6 +558,7 @@ function normalizeOpportunity(row: Record<string, unknown>): SamOpportunityPrevi
     responseDeadline: response,
     department,
     naics,
+    psc: String(row.classificationCode || "").toUpperCase().slice(0, 4),
     naicsLabel: naics && SAM_NAICS_CATALOG[naics] ? SAM_NAICS_CATALOG[naics] : "",
     setAside,
     setAsideCode: String(setAsideCode),
@@ -576,6 +590,8 @@ async function samHttpGet(
   const allowed = [
     "title",
     "ncode",
+    "ccode",
+    "state",
     "postedFrom",
     "postedTo",
     "limit",
@@ -590,6 +606,8 @@ async function samHttpGet(
     const v = String(params[k]).trim();
     if (!v || v.length > 200) continue;
     if (k === "ncode" && !/^\d{2,6}$/.test(v)) continue;
+    if (k === "ccode" && !/^[A-Z0-9]{4}$/.test(v)) continue;
+    if (k === "state" && !/^[A-Z]{2}$/.test(v)) continue;
     if (
       (k === "postedFrom" || k === "postedTo") &&
       !/^\d{2}\/\d{2}\/\d{4}$/.test(v)
@@ -754,6 +772,9 @@ async function pullLive(
       setAside: query.setAside,
       setAsideLabel: SAM_SET_ASIDE_OPTIONS[query.setAside] || "",
       ptype: query.ptype,
+      exactNaics: query.exactNaics,
+      psc: query.psc,
+      state: query.state,
       naics: query.naics,
       naicsGroup: query.naicsGroup,
       activeOnly: query.activeOnly,
@@ -849,18 +870,22 @@ async function pullLive(
   };
 
   try {
-    for (const kw of useKeywords) {
-      await runSearch({ title: kw }, `Keyword "${kw}"`);
-    }
-    for (const ncode of naicsRemote.slice(0, 3)) {
-      await runSearch({ ncode }, `NAICS ${ncode}`);
-    }
-    // Extra pass for award notices when requested and no explicit ptype
-    if (query.includeAwards && !query.ptype) {
-      await runSearch(
-        { title: query.q || "PKI", ptype: "a" },
-        "Awards (ptype=a)",
-      );
+    if (query.exactNaics || query.psc || query.state || query.ptype) {
+      await runSearch({ title: query.q, ncode: query.exactNaics, ccode: query.psc, state: query.state }, "Filtered search");
+    } else {
+      for (const kw of useKeywords) {
+        await runSearch({ title: kw }, `Keyword "${kw}"`);
+      }
+      for (const ncode of naicsRemote.slice(0, 3)) {
+        await runSearch({ ncode }, `NAICS ${ncode}`);
+      }
+      // Extra pass for award notices when requested and no explicit ptype
+      if (query.includeAwards && !query.ptype) {
+        await runSearch(
+          { title: query.q || "PKI", ptype: "a" },
+          "Awards (ptype=a)",
+        );
+      }
     }
   } catch (e) {
     if (e instanceof Error && e.message === "auth_failed") {
@@ -878,7 +903,12 @@ async function pullLive(
 
   let list = Array.from(merged.values());
   list = list.filter((o) => matchesSetAsideLocal(o, query.setAside));
-  list = list.filter((o) => matchesNaicsLocal(o, query.naics));
+  list = list.filter((o) => query.exactNaics
+    ? o.naics === query.exactNaics
+    : matchesNaicsLocal(o, query.naics));
+  if (query.psc) list = list.filter((o) => o.psc === query.psc);
+  if (query.state) list = list.filter((o) => o.state === query.state);
+  if (!query.includeAwards) list = list.filter((o) => !/\baward\b/i.test(o.type));
   if (query.activeOnly) {
     list = list.filter((o) => {
       const a = (o.active || "").toLowerCase();
@@ -902,6 +932,8 @@ async function pullLive(
       ? SAM_SET_ASIDE_OPTIONS[query.setAside] || query.setAside
       : "",
     query.naics.length ? `NAICS ${query.naics.join(",")}` : "",
+    query.psc ? `PSC ${query.psc}` : "",
+    query.state,
     `${query.days}d`,
   ]
     .filter(Boolean)

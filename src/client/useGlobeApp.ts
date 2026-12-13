@@ -149,6 +149,10 @@ const isTradePulsePreview = getIsTradePulsePreview();
     days: 30,
     setAside: "",
     naicsGroup: "fk_pki",
+    exactNaics: "",
+    psc: "",
+    state: "",
+    ptype: "",
     includeAwards: true,
   });
   const [showTradePulsePanel, setShowTradePulsePanel] = useState(isTradePulsePreview);
@@ -2491,6 +2495,10 @@ const isTradePulsePreview = getIsTradePulsePreview();
     days: number;
     setAside: string;
     naicsGroup: string;
+    exactNaics: string;
+    psc: string;
+    state: string;
+    ptype: string;
     includeAwards: boolean;
     force?: boolean;
   }) => {
@@ -2500,6 +2508,10 @@ const isTradePulsePreview = getIsTradePulsePreview();
     params.set("days", String(Math.max(1, Math.min(180, opts.days || 30))));
     if (opts.setAside) params.set("set_aside", opts.setAside);
     if (opts.naicsGroup) params.set("naics_group", opts.naicsGroup);
+    if (opts.exactNaics) params.set("exact_naics", opts.exactNaics);
+    if (opts.psc) params.set("psc", opts.psc);
+    if (opts.state) params.set("state", opts.state);
+    if (opts.ptype) params.set("ptype", opts.ptype);
     if (opts.includeAwards) params.set("awards", "1");
     params.set("limit", "30");
     if (opts.force) params.set("force", "1");
@@ -2513,6 +2525,10 @@ const isTradePulsePreview = getIsTradePulsePreview();
       days: number;
       setAside: string;
       naicsGroup: string;
+      exactNaics: string;
+      psc: string;
+      state: string;
+      ptype: string;
       includeAwards: boolean;
       force: boolean;
     }>,
@@ -2528,6 +2544,10 @@ const isTradePulsePreview = getIsTradePulsePreview();
       days: next.days,
       setAside: next.setAside,
       naicsGroup: next.naicsGroup,
+      exactNaics: next.exactNaics,
+      psc: next.psc,
+      state: next.state,
+      ptype: next.ptype,
       includeAwards: next.includeAwards,
     });
     setContractsError("");
