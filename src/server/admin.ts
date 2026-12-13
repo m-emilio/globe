@@ -80,6 +80,7 @@ import {
 } from "./pqcVerify";
 import { AUTH_BAN_SECONDS, AUTH_FAIL_LIMIT, AUTH_FAIL_WINDOW_SECONDS } from "./authBan";
 import { listLoginAttempts, readLoginChainTip } from "./loginLog";
+import { readConnectionAudit } from "./connectionAuditStore";
 import { BodyLimitError, readBoundedRequestText, readBoundedText } from "./boundedBody";
 import { CANARY_PATH, purpleTeamDirectory, purpleTeamHost, type PurpleTeamBindings } from "./purpleTeamDirectory";
 import { lookupPublicRecon, normalizeReconDomain, RECON_CERTIFICATE_PATH } from "./purpleTeamRecon";
@@ -2520,6 +2521,20 @@ export async function adminClaimStripeUsers(
       { status: 502 },
       applySecurityHeaders,
     );
+  }
+}
+
+export async function adminConnectionAudit(
+  request: Request, env: Env, applySecurityHeaders?: SecurityHeadersFn,
+): Promise<Response> {
+  const gate = await requireAdminMutation(request, env, applySecurityHeaders);
+  if (!gate.ok) return gate.response;
+  try {
+    const snapshot = await readConnectionAudit(env);
+    return json(snapshot, { status: 200 }, applySecurityHeaders);
+  } catch {
+    return json({ error: "audit_unavailable", message: "Connection activity is temporarily unavailable." },
+      { status: 503 }, applySecurityHeaders);
   }
 }
 

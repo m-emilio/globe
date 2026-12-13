@@ -19,6 +19,10 @@
     {
       "tag": "v3",
       "new_sqlite_classes": ["MarketOrderStore"]
+    },
+    {
+      "tag": "v4",
+      "new_sqlite_classes": ["ConnectionAuditStore"]
     }
   ],
   "assets": {
@@ -32,6 +36,7 @@
   },
   "durable_objects": {
     "bindings": [
+      { "name": "CONNECTION_AUDIT", "class_name": "ConnectionAuditStore" },
       { "name": "MARKET_ORDERS", "class_name": "MarketOrderStore" },
       {
         "class_name": "Globe",
