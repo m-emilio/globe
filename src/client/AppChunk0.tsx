@@ -13,6 +13,7 @@ import { formatFingerprint, getKeyGenProfile, keyGenProfilesBySafety, SAFETY_LEV
 import { NearbyMap, TransitPanelContent } from "./lazyPanels";
 import { AdminManageAdmins } from "./AdminManageAdmins";
 import { AdminContainment } from "./AdminContainment";
+import { AdminConnectionAudit } from "./AdminConnectionAudit";
 import { DEFAULT_WEATHER_LOCATION, formatForecastDay, formatForecastHour } from "./globeModel";
 
 type AccessMark = "stripe" | "admin" | "unrecorded" | null;
@@ -817,6 +818,7 @@ export function AppChunk0({ b, standaloneFeed }: { b: GlobeApi; standaloneFeed: 
                     {new Date(adminElevationExpiresAt).toLocaleTimeString()}
                   </div>
                 )}
+                <AdminConnectionAudit expires={adminElevationValid() ? adminElevationExpiresAt : null} />
                 <AdminMarketOrders elevated={adminElevationValid()} />
                 <AdminMarketDesk elevated={adminElevationValid()} />
                 {adminElevationValid() && authUser && (
@@ -1174,14 +1176,10 @@ export function AppChunk0({ b, standaloneFeed }: { b: GlobeApi; standaloneFeed: 
                     adminAudit.slice(0, 12).map((e, i) => (
                       <div key={`${e.at}-${i}`} className="admin-audit-row">
                         <span>{new Date(e.at).toLocaleString()}</span>
-                        <strong>{e.action}</strong>
-                        <code>
-                          {(
-                            e.targetFingerprint ||
-                            e.targetUserId ||
-                            ""
-                          ).slice(0, 16)}
-                        </code>
+                        <strong>{e.action} · {e.ok === false ? "Denied" : "OK"}</strong>
+                        {e.adminHash && <code>Admin {e.adminHash.slice(0, 12)}</code>}
+                        {e.targetHash && <code>Target {e.targetHash.slice(0, 12)}</code>}
+                        {e.networkHash && <code>Network {e.networkHash.slice(0, 12)}</code>}
                         {e.detail && <em>{e.detail}</em>}
                       </div>
                     ))

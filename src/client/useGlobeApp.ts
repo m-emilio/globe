@@ -264,7 +264,7 @@ const isTradePulsePreview = getIsTradePulsePreview();
   const [showAdminPanel, setShowAdminPanel] = useState(false);
   useEffect(() => {
     const panel = new URLSearchParams(window.location.search).get("admin");
-    if (isAdmin && (panel === "containment" || panel === "market")) setShowAdminPanel(true);
+    if (isAdmin && (panel === "containment" || panel === "market" || panel === "connections")) setShowAdminPanel(true);
   }, [isAdmin]);
   const [adminQuery, setAdminQuery] = useState("");
   const [adminLookupUser, setAdminLookupUser] = useState<{
@@ -285,7 +285,7 @@ const isTradePulsePreview = getIsTradePulsePreview();
   const [adminElevationExpiresAt, setAdminElevationExpiresAt] = useState<
     string | null
   >(null);
-  useEffect(() => {
+  React.useLayoutEffect(() => {
     rememberAdminElevation(adminElevationToken);
   }, [adminElevationToken]);
   const [adminNote, setAdminNote] = useState("");
@@ -293,8 +293,10 @@ const isTradePulsePreview = getIsTradePulsePreview();
     {
       at: string;
       action: string;
-      targetUserId?: string | null;
-      targetFingerprint?: string | null;
+      ok?: boolean;
+      adminHash?: string;
+      targetHash?: string;
+      networkHash?: string;
       detail?: string;
     }[]
   >([]);

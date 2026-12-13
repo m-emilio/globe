@@ -1,6 +1,9 @@
 import { routePartykitRequest, Server } from "partyserver";
 import { CONNECTION_CHECK_PATH, type ConnectionDetails } from "../connectionSignals";
 import { FeedConnectionSignals } from "./feedConnectionSignals";
+import { SHARE_MS, type ConnectionObservation, type LiveConnection, type SharedDetails } from "../connectionAudit";
+import { observeConnection, parseSharedDetails } from "./connectionAudit";
+import { auditUnavailable, recordConnection, recordHttp } from "./connectionAuditStore";
 import { closeSessionSockets, validSessionReference } from "./sessionContainment";
 import { RECON_CERTIFICATE_PATH, RECON_PATH } from "./purpleTeamRecon";
 import { getCloudflareClientIp as getClientIp, limitApiText, readConnectionMetadata } from "./connectionMetadata";
@@ -41,6 +44,7 @@ import {
   adminGrantTransit,
   adminGrantUnlimitedKeys,
   adminListAudit,
+  adminConnectionAudit,
   adminListLoginAttempts,
   adminListUsers,
   adminLookupUser,
@@ -3983,6 +3987,42 @@ async function getUnGlobalPreview() {
 type ChatRateBucket = { windowStart: number; count: number };
 
 export class Globe extends Server<Env> {
+  // Never attach private diagnostics to a marker, paid feed, or client-controlled peer id.
+  private auditSockets = new WeakMap<Connection, {
+    observation: ConnectionObservation;
+    shared: SharedDetails | null;
+    timer?: number;
+  }>();
+
+  liveAudit(): LiveConnection[] {
+    const live: LiveConnection[] = [];
+    const now = Date.now();
+    for (const socket of this.getConnections()) {
+      const entry = this.auditSockets.get(socket);
+      if (!entry || socket.readyState !== WebSocket.OPEN) continue;
+      const shared = entry.shared && now - entry.shared.at < SHARE_MS ? entry.shared : null;
+      live.push({ ...entry.observation, event: "Live", shared });
+    }
+    return live.sort((a, b) => b.at - a.at);
+  }
+
+  private updateDiagnostics(conn: Connection, message: Record<string, unknown>) {
+    const entry = this.auditSockets.get(conn);
+    if (!entry) return;
+    const clearing = message.type === "audit-clear";
+    const now = Date.now();
+    const snapshot = clearing ? null : parseSharedDetails(message, now);
+    if (!clearing && (!snapshot || (entry.shared && now - entry.shared.at < 2_000))) return;
+    clearTimeout(entry.timer ?? null);
+    entry.shared = snapshot;
+    if (snapshot) {
+      entry.timer = setTimeout(() => { entry.shared = null; }, SHARE_MS);
+    }
+    conn.send(JSON.stringify({
+      type: "audit-receipt", shared: !!snapshot, device: !!snapshot?.device, area: !!snapshot?.area,
+    }));
+  }
+
   private connectionAttempts = new Map<string, ConnectionAttemptBucket>();
   private connectionSignals = new FeedConnectionSignals(this.env, () =>
     this.env.PURPLE_TEAM_DIRECTORY ? purpleTeamDirectory(this.env).peerRequestsPaused() : Promise.resolve(false));
@@ -4110,6 +4150,7 @@ export class Globe extends Server<Env> {
     let userId: string | undefined;
     let sessionRef: string | undefined;
     let signalSessionId: string | undefined;
+    let auditFingerprint: string | null | undefined;
     try {
       let session = await getSessionUser(
         ctx.request,
@@ -4122,6 +4163,7 @@ export class Globe extends Server<Env> {
         if (!accepted || (this.recentRevocations.get(session.reference) ?? 0) > Date.now()) session = null;
       }
       signedIn = Boolean(session?.user.fingerprint);
+      auditFingerprint = session?.user.fingerprint ?? null;
       feedPaid = Boolean(
         session?.user && userHasFeatureAccess(session.user, this.env as AuthEnv),
       );
@@ -4222,6 +4264,14 @@ export class Globe extends Server<Env> {
       sessionRef,
     });
 
+    try {
+      const observation = observeConnection(ctx.request, this.env, joinedAt, auditFingerprint);
+      this.auditSockets.set(conn, { observation, shared: null });
+      this.ctx.waitUntil(recordConnection(this.env, { ...observation, event: "Joined" }).catch(auditUnavailable));
+    } catch {
+      auditUnavailable();
+    }
+
     // Tell this client whether it will receive feed events
     this.sendJson(conn, { type: "feed-access", paid: feedPaid });
     this.connectionSignals.connect(conn, signalSessionId);
@@ -4317,6 +4367,10 @@ export class Globe extends Server<Env> {
     if (proto !== Object.prototype && proto !== null) return;
 
     const rec = parsed as Record<string, unknown>;
+    if (rec.type === "audit-share" || rec.type === "audit-clear") {
+      this.updateDiagnostics(conn, rec);
+      return;
+    }
     if (rec.type !== "chat") {
       if (conn.state?.position) await this.connectionSignals.handle(conn, rec);
       return;
@@ -4403,6 +4457,16 @@ export class Globe extends Server<Env> {
   }
 
   onCloseOrError(connection: Connection) {
+    const entry = this.auditSockets.get(connection);
+    if (entry) {
+      this.auditSockets.delete(connection);
+      clearTimeout(entry.timer ?? null);
+      entry.shared = null;
+      const at = Date.now();
+      this.ctx.waitUntil(recordConnection(this.env, {
+        ...entry.observation, at, event: "Left", duration: Math.max(0, at - entry.observation.at),
+      }).catch(auditUnavailable));
+    }
     this.connectionSignals.disconnect(connection);
     // Drop chat rate bucket for this socket (ephemeral)
     try {
@@ -4465,6 +4529,7 @@ const UN_WEBTV_PLAYER_CSP = [
 
 
 export { MarketOrderStore } from "./marketOrderStore";
+export { ConnectionAuditStore } from "./connectionAuditStore";
 export { PurpleTeamHost } from "./purpleTeamHost";
 export { PurpleTeamDirectory } from "./purpleTeamDirectory";
 
@@ -4953,6 +5018,10 @@ const worker = {
         await adminExportSecurityLog(request, env, applySecurityHeaders),
       );
     }
+    if (url.pathname === "/api/admin/audit/connections") {
+      if (!isReadApiMethod(request)) return methodNotAllowedResponse();
+      return withoutResponseBodyForHead(request, await adminConnectionAudit(request, env, applySecurityHeaders));
+    }
     if (url.pathname === "/api/admin/audit") {
       if (!isReadApiMethod(request)) {
         return methodNotAllowedResponse();
@@ -5200,7 +5269,8 @@ const worker = {
     }
 
     // PartyKit / Durable Object WebSocket upgrade
-    const party = await routePartykitRequest(request, { ...env });
+    // Only the public globe room namespace participates in PartyKit routing.
+    const party = await routePartykitRequest(request, { Globe: env.Globe });
     if (party) {
       return isWebSocketRequest(request)
         ? party
@@ -5234,4 +5304,15 @@ const worker = {
   },
 } satisfies ExportedHandler<Env>;
 
-export default worker;
+export default {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext) {
+    const at = Date.now();
+    const response = await worker.fetch(request, env, ctx);
+    // Successful sockets log their actual lifecycle inside Globe. Skip internal
+    // subrequests and keep audit storage off the response path.
+    if (response.status !== 101) {
+      ctx.waitUntil(recordHttp(request, env, response.status, at).catch(auditUnavailable));
+    }
+    return response;
+  },
+} satisfies ExportedHandler<Env>;

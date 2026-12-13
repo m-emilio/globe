@@ -5,8 +5,10 @@ import { FloatingChrome } from "./FloatingChrome";
 import { safeGlobeHref } from "./safeUrl";
 import type { UnGlobalPreview } from "../shared";
 import { formatFingerprint } from "./pgpAuth";
+import { useConnectionPrivacy } from "./ConnectionPrivacy";
 import { GEOCODE_MAX_QUERY, formatCoordPair, formatPreviewDate, formatPreviewNumber, sanitizeAddressQuery } from "./globeModel";
 export function AppChunk2({ b }: { b: GlobeApi }) {
+  const connectionPrivacy = useConnectionPrivacy(b.socket, b.showMenu);
   const { applyLocationPreference, applyManualLocation, authBusy, authUser, checkoutBusy, closeContractsHub, closePkiHub, closeUnHub, contractsLayerOn, contractsPreview, counter, disableUnGlobalLayer, enabledUnGlobalSectionCount, globeChoroplethRegions, globeHeatZones, globeMarkerColor, globeOverlayMarkers, globeOverlayRoutes, isAdmin, isFeedPaused, isUnGlobalPanelMinimized, liveFeedAccess, loadLocalTransit, loadNearbyPaths, loadUnGlobalPreview, loadWeatherFeed, locationBusy, locationDraftAddress, locationDraftLabel, locationDraftLat, locationDraftLng, locationMessage, locationPref, logout, lookupAddressLocation, nearbyStatus, openAdminPanel, openContractsHub, openPkiHub, openUnHub, paymentRequired, pkiShowMap, positions, requestBrowserLocation, runRateLimitedButtonAction, setAuthMode, setIsUnGlobalPanelMinimized, setLocationDraftAddress, setLocationDraftLabel, setLocationDraftLat, setLocationDraftLng, setLocationMessage, setShowAbout, setShowActivityMenu, setShowAuthPanel, setShowMenu, showAbout, showActivityMenu, showContractsHub, showMenu, showNearbyPanel, showPkiHub, showPkiPanel, showTradePulsePanel, showTransitPanel, showUnGlobalPanel, showUnHub, showUnodcPanel, socketStatus, startTransitCheckout, transitStatus, unGlobalError, unGlobalPreview, unGlobalSections, unGlobalStatus, visibleUnMissionLocations, weatherFeed, weatherGlow, weatherStatus } = b;
   return (
     <>
@@ -565,7 +567,7 @@ export function AppChunk2({ b }: { b: GlobeApi }) {
             <div className="menu-section-meta location-pref-summary">
               <strong>
                 {locationPref.mode === "browser"
-                  ? "Browser GPS"
+                  ? "Device location"
                   : locationPref.mode === "address"
                     ? "Address lookup"
                     : "Manual coordinates"}
@@ -764,7 +766,7 @@ export function AppChunk2({ b }: { b: GlobeApi }) {
             {locationPref.mode === "browser" && (
               <p className="location-pref-note">
                 Tap <strong>Browser</strong> to request permission and refresh
-                GPS. If denied, use Coords or Address instead.
+                device location. If denied, use Coords or Address instead.
               </p>
             )}
 
@@ -775,6 +777,7 @@ export function AppChunk2({ b }: { b: GlobeApi }) {
             ) : null}
           </div>
 
+          {connectionPrivacy}
           {/* UN hub, Federalkey, Transit, Nearby — available via dock / nav */}
           <div className="menu-section menu-section-links" aria-label="Account and links">
             {authUser ? (

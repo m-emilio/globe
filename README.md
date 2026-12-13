@@ -103,6 +103,19 @@ npx wrangler secret put ADMIN_FINGERPRINTS_EXTRA --name globe
 
 Each admin must sign in once with their device key (Sign in → Continue with device key) so the site registers that key. Open **Menu → Purple Team** with an admin session and an allowlisted device fingerprint.
 
+### Connection audit
+
+Sign in at `/?admin=connections` and unlock with the allowlisted device key. **Admin → Connection audit** also opens the view. The read-only endpoint `GET /api/admin/audit/connections` requires a current admin session, a valid elevation and an allowlisted fingerprint. Optional 20-second refresh stops when the panel closes, the tab hides or the unlock expires.
+
+- **Online** counts open sockets in Globe’s default room. One person can have several sockets. Session state is checked at connection time. The socket reference is random and independent of the marker ID.
+- **HTTP** includes guest and authenticated requests, even from clients without JavaScript. Routine browser asset loads are skipped. **Socket log** records joins and departures. These views keep up to 200 HTTP and 100 socket events for up to 24 hours. Recordings are best effort. A failed history write does not block the visitor.
+- **Client hints** come from known request tokens. Clients may disguise their software. A hosting network can indicate a VPS, VPN or proxy. Cloudflare bot verification is labeled separately. The network area is an IP estimate.
+- **Menu → Connection privacy** lets visitors share a device snapshot and an optional OS location fix rounded to 0.1° before transmission. The OS chooses its location sources. Map permission alone never shares diagnostics. These snapshots stay in socket memory for at most ten minutes and can be cleared early. The admin view removes them within 30 seconds without another refresh.
+
+Migration `v4` creates the SQLite-backed `CONNECTION_AUDIT` stores, separate from the signed action and login logs. This uses Workers and Durable Objects quotas. No third-party lookup or new secret is needed. If `LOG_HASH_PEPPER` is configured, the first 12 characters of the existing network and account digests allow comparison between logs. Connection history excludes raw IPs, account IDs, user agents, cookies, URLs, bodies and visitor snapshots.
+
+Run `npm run test:connection-audit` for the local Worker checks with disposable keys and isolated storage.
+
 ### Optional Stripe (hardened, not required)
 
 Payment Link `client_reference_id` is forced to the **logged-in user id** (not client-supplied). Claim only unlocks when that id matches. Payment-status is read-only (no rebinding). Webhook still requires signature verification.
