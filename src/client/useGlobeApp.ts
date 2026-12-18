@@ -9,7 +9,7 @@ import { useConnectionSignals } from "./useConnectionSignals";
 import { clearPreviewCache, fetchPreviewJson, getPreviewCache, warmPreviewUrl } from "./previewCache";
 import type { ComtradePreview, NearbyPathsPreview, PkiVulnCve, PkiVulnSeverity, PkiVulnsPreview, SamContractsPreview, TradePulseLayer, TradePulsePreview, TransitNearbyPreview, UnGlobalPreview, UnodcHotspotsPreview, UnodcThemeId } from "../shared";
 import { CHAT_CLIENT_MAX_PER_WINDOW, CHAT_RATE_WINDOW_MS, sanitizeChatDisplayName, sanitizeChatText } from "../shared";
-import { authFetch, clearLastFingerprint, clearSessionToken, containsPrivateKeyBlock, deleteDeviceKey, downloadPrivateKeyFile, ensureOpenPgp, exportPrivateKeyToArmoredFile, formatFingerprint, generateAndKeepOnDevice, requestPersistentDeviceStorage, getDeviceKey, getPreferredDeviceKey, listDeviceKeys, preferredExportS2k, privateKeyIsEncrypted, readKeyFile, saveDeviceKey, setLastFingerprint, shortFingerprint, signChallenge, signInWithDeviceKey, type AeadModeId, type DeviceKeyRecord, type KeyGenProfileId, type PrivateKeyExportEncryption, type PublicIdentity, type S2kProtocolId, type SymmetricCipherId } from "./pgpAuth";
+import { authFetch, clearLastFingerprint, clearSessionToken, publicKeyForRegistration, deleteDeviceKey, downloadPrivateKeyFile, ensureOpenPgp, exportPrivateKeyToArmoredFile, formatFingerprint, generateAndKeepOnDevice, requestPersistentDeviceStorage, getDeviceKey, getPreferredDeviceKey, listDeviceKeys, preferredExportS2k, publicFromPrivateKey, readKeyFile, saveDeviceKey, setLastFingerprint, shortFingerprint, signChallenge, signInWithDeviceKey, type AeadModeId, type DeviceKeyRecord, type KeyGenProfileId, type PrivateKeyExportEncryption, type PublicIdentity, type S2kProtocolId, type SymmetricCipherId } from "./pgpAuth";
 import {
   BUTTON_RATE_LIMIT_MS,
   COMTRADE_SECTION_DESCRIPTIONS,
@@ -321,7 +321,7 @@ const isTradePulsePreview = getIsTradePulsePreview();
   const [adminError, setAdminError] = useState("");
   // Register: public key in state; private key lives in device vault (IndexedDB), never uploaded
   const [regPublicKey, setRegPublicKey] = useState("");
-  const [generatedPublic, setGeneratedPublic] = useState<PublicIdentity | null>(
+  const [generatedPublic, setGeneratedPublic] = useState<(PublicIdentity & { profile: KeyGenProfileId }) | null>(
     null,
   );
   const [keySavedAck, setKeySavedAck] = useState(false);
@@ -951,11 +951,13 @@ const isTradePulsePreview = getIsTradePulsePreview();
     try {
       const keys = await listDeviceKeys();
       setDeviceKeys(keys);
-      if (!selectedDeviceFp && keys[0]) {
-        setSelectedDeviceFp(keys[0].fingerprint);
-      }
+      setSelectedDeviceFp((current) =>
+        keys.some((key) => key.fingerprint === current) ? current : keys[0]?.fingerprint ?? "",
+      );
+      return keys;
     } catch {
       setDeviceKeys([]);
+      return [];
     }
   };
 
@@ -966,7 +968,9 @@ const isTradePulsePreview = getIsTradePulsePreview();
     setKeyPassphrase("");
     setExportPassphrase("");
     setExportPassphrase2("");
+    setExportAllowUnencrypted(false);
     setImportKeyText("");
+    setRegPublicKey("");
     setGeneratedPublic(null);
     setKeySavedAck(false);
   };
@@ -1008,29 +1012,23 @@ const isTradePulsePreview = getIsTradePulsePreview();
     setAuthBusy(true);
     setAuthError("");
     try {
-      await requestPersistentDeviceStorage();
       const result = await generateAndKeepOnDevice({
         profile: keyGenProfile,
       });
-      setGeneratedPublic(result.public);
-      setRegPublicKey(result.public.publicKeyArmored);
-      setSelectedDeviceFp(result.deviceKey.fingerprint);
-      setKeySavedAck(true); // device already holds the key
-      await refreshDeviceKeys();
       // Confirm vault can list the key (mobile storage races)
-      const listed = await listDeviceKeys();
-      const found = listed.some(
-        (k) =>
-          k.fingerprint.replace(/[\s:]/g, "").toLowerCase() ===
-          result.deviceKey.fingerprint.replace(/[\s:]/g, "").toLowerCase(),
-      );
-      if (!found) {
+      const listed = await refreshDeviceKeys();
+      if (!listed.some((k) => k.fingerprint === result.public.fingerprint)) {
         throw new Error(
-          "Key was generated but is not visible in this browser’s vault yet. Leave private mode, allow site data, and tap Generate again — or download a backup .asc.",
+          "Could not confirm the key was saved. Check site storage in a normal browser tab and try again.",
         );
       }
+      clearSensitiveAuthState();
+      setGeneratedPublic({ ...result.public, profile: keyGenProfile });
+      setRegPublicKey(result.public.publicKeyArmored);
+      setSelectedDeviceFp(result.public.fingerprint);
+      setKeySavedAck(true);
       setAuthMessage(
-        `Created ${result.profileLabel} on this device. Private key never leaves the browser; stored device-bound (AES-wrapped). Next: tap Register & stay signed in (public key only) — required before Sign in works.`,
+        `Created a ${result.profileLabel} key pair on this device. Back up your private key before registering.`,
       );
     } catch (error) {
       setAuthError(
@@ -1046,11 +1044,7 @@ const isTradePulsePreview = getIsTradePulsePreview();
     setAuthBusy(true);
     setAuthError("");
     try {
-      const dk =
-        selectedDeviceKey ||
-        (generatedPublic
-          ? await getDeviceKey(generatedPublic.fingerprint)
-          : null);
+      const dk = generatedPublic ? await getDeviceKey(generatedPublic.fingerprint) : null;
       if (!dk) {
         throw new Error("No device key to export. Generate one first.");
       }
@@ -1062,6 +1056,7 @@ const isTradePulsePreview = getIsTradePulsePreview();
           : undefined,
         encryption,
       });
+      if (result.fingerprint !== dk.fingerprint) throw new Error("Backup fingerprint mismatch.");
       downloadPrivateKeyFile(result.armored, result.filename);
       // Device vault stays device-bound (AES wrap). Backup file may add OpenPGP passphrase.
       setAuthMessage(
@@ -1079,13 +1074,10 @@ const isTradePulsePreview = getIsTradePulsePreview();
     setAuthError("");
     setAuthMessage("");
     try {
-      const publicKeyArmored = regPublicKey.trim();
-      if (!publicKeyArmored) {
+      if (!regPublicKey.trim()) {
         throw new Error("Generate a device key first (or paste a public key).");
       }
-      if (containsPrivateKeyBlock(publicKeyArmored)) {
-        throw new Error("Never paste a private key into registration.");
-      }
+      const publicKeyArmored = await publicKeyForRegistration(regPublicKey);
 
       const response = await authFetch("/api/auth/register", {
         method: "POST",
@@ -1106,8 +1098,7 @@ const isTradePulsePreview = getIsTradePulsePreview();
       clearSessionToken();
       setLastFingerprint(data.user.fingerprint);
       setSelectedDeviceFp(data.user.fingerprint);
-      setGeneratedPublic(null);
-      setRegPublicKey("");
+      clearSensitiveAuthState();
       // Re-fetch /me so cookie + admin/transit flags settle (mobile ITP / WebViews).
       const me = await refreshAuth();
       if (!me) {
@@ -1188,17 +1179,7 @@ const isTradePulsePreview = getIsTradePulsePreview();
       if (file) {
         text = await readKeyFile(file);
       }
-      if (!containsPrivateKeyBlock(text)) {
-        throw new Error("That is not an OpenPGP private key.");
-      }
-      const encrypted = await privateKeyIsEncrypted(text);
-      const openpgpMod = await import("openpgp");
-      const priv = await openpgpMod.readPrivateKey({ armoredKey: text });
-      const fingerprint = priv
-        .getFingerprint()
-        .toLowerCase()
-        .replace(/[\s:]/g, "");
-      const publicKeyArmored = priv.toPublic().armor();
+      const { public: { fingerprint, publicKeyArmored }, encrypted } = await publicFromPrivateKey(text);
       await saveDeviceKey({
         fingerprint,
         publicKeyArmored,

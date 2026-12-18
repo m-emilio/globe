@@ -201,16 +201,21 @@ export function acceptLabPaste(input: string): SanitizedKeyMaterial {
   return clean;
 }
 
+export function validateLoginKeyFile(file: { name: string; type: string }): string | null {
+  if (isActiveUploadType(file.type)) {
+    return "That file type is not allowed.";
+  }
+  const named = keyFilenameExtension(file.name, LOGIN_EXTENSIONS);
+  return named.ok ? null : named.reason;
+}
+
 export function readLoginKeyFile(file: {
   name: string;
   type: string;
   text: string;
 }): SanitizedKeyMaterial {
-  if (isActiveUploadType(file.type)) {
-    return { kind: "rejected", reason: "That file type is not allowed." };
-  }
-  const named = keyFilenameExtension(file.name, LOGIN_EXTENSIONS);
-  if (!named.ok) return { kind: "rejected", reason: named.reason };
+  const reason = validateLoginKeyFile(file);
+  if (reason) return { kind: "rejected", reason };
   return acceptLoginPaste(file.text);
 }
 

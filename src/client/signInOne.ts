@@ -56,7 +56,10 @@ function show(node: Element | null, visible: boolean): void {
 
 function applyMethod(modal: HTMLElement, method: Method): void {
   const device = deviceNodes(modal);
-  for (let i = 0; i < device.length; i++) device[i]!.hidden = method !== "device";
+  for (const node of device) {
+    node.hidden = method !== "device";
+    if (node.hidden && node instanceof HTMLDetailsElement && node.open) node.open = false;
+  }
   show(modal.querySelector("#globe-pqc-login"), method === "pqc");
   show(modal.querySelector("#globe-pqc-lab"), method === "agreement");
   show(modal.querySelector("#globe-pqc-open"), method === "agreement");

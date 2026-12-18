@@ -5027,6 +5027,52 @@ a.nav-title:focus-visible {
   font-size: 12px;
 }
 
+.auth-key-tool {
+  margin: 0 0 10px;
+  padding: 0 12px;
+  border: 1px solid rgba(61, 255, 168, .35);
+  border-radius: 10px;
+  background: rgba(16, 48, 40, .3);
+  overflow-wrap: anywhere;
+}
+
+.auth-key-tool[open] { padding-bottom: 12px; }
+.auth-key-tool > summary {
+  padding: 13px 0;
+  color: #b7ffdb;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.35;
+  cursor: pointer;
+}
+
+.auth-key-tool .auth-field > * { min-width: 0; }
+.auth-key-tool .auth-field input[type=file] { font-size: 14px; padding: 10px 6px; }
+/* WebKit can size the native select to the full device/profile name. */
+.auth-modal:not(.admin-modal) .auth-field:has(> select) { overflow: clip; }
+.auth-modal:not(.admin-modal) .auth-field select {
+  min-width: 0;
+  max-width: 100%;
+  text-overflow: ellipsis;
+}
+.public-key-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 156px), 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.public-key-actions button {
+  border: 1px solid rgba(61, 255, 168, .45);
+  border-radius: 8px;
+  background: #16382c;
+  color: #e7fff3;
+  min-height: 44px;
+  padding: 8px;
+  font: 600 14px/1.3 var(--font-ui);
+  cursor: pointer;
+}
+
 .auth-check {
   display: flex;
   align-items: flex-start;

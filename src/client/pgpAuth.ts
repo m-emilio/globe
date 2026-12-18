@@ -10,10 +10,9 @@
  * - Session: **HttpOnly cookie only** (no session token in sessionStorage / JS)
  */
 
-/**
- * Lazy-load OpenPGP (~380KB) only when crypto is actually used (auth/sign).
- * Keeps the initial globe shell fast without removing any security checks.
- */
+import { KEY_MATERIAL_MAX_CHARS } from "./keyMaterial";
+
+/** Lazy-load OpenPGP only when crypto is actually used (auth/sign). */
 type OpenPgpModule = typeof import("openpgp");
 let openpgpModule: OpenPgpModule | null = null;
 let openpgpLoadPromise: Promise<OpenPgpModule> | null = null;
@@ -463,7 +462,7 @@ export const S2K_PROTOCOLS: {
   {
     id: "argon2",
     label: "Argon2id (recommended)",
-    description: "Memory-hard KDF; best against GPU cracking",
+    description: "Memory-hard passphrase protection. Requires AEAD encryption.",
   },
   {
     id: "iterated",
@@ -1048,14 +1047,52 @@ export async function getPreferredDeviceKey(): Promise<DeviceKeyRecord | null> {
   return all[0] || null;
 }
 
-export async function privateKeyIsEncrypted(
-  privateKeyArmored: string,
-): Promise<boolean> {
+// Check the packet type as well as the armor. A private key can be relabeled
+// PUBLIC, and one armor block can hold multiple primary keys.
+async function readSingleKey(input: string, kind: "PRIVATE" | "PUBLIC") {
+  const invalid = new Error(`Use one complete ASCII-armored OpenPGP ${kind.toLowerCase()} key.`);
+  if (input.length > KEY_MATERIAL_MAX_CHARS) throw new Error("Key exceeds 512 KB.");
+  const armoredKeys = input.trim().replace(/\r\n?/g, "\n");
+  if (
+    !armoredKeys.startsWith(`-----BEGIN PGP ${kind} KEY BLOCK-----\n`) ||
+    !armoredKeys.endsWith(`\n-----END PGP ${kind} KEY BLOCK-----`) ||
+    (armoredKeys.match(/-----(?:BEGIN|END) /g) ?? []).length !== 2 ||
+    /[\u0000-\u0008\u000b-\u001f\u007f]/.test(armoredKeys)
+  ) throw invalid;
   const openpgp = await ensureOpenPgp();
-  const key = await openpgp.readPrivateKey({
-    armoredKey: privateKeyArmored.trim(),
-  });
-  return !key.isDecrypted();
+  try {
+    const keys = await openpgp.readKeys({
+      armoredKeys,
+      config: { ignoreMalformedPackets: false, ignoreUnsupportedPackets: false },
+    });
+    if (keys.length !== 1 || keys[0].isPrivate() !== (kind === "PRIVATE")) throw invalid;
+    return keys[0];
+  } catch {
+    // Never put parser details, input text or file names in the UI or logs.
+    throw invalid;
+  }
+}
+
+/** Extract public packets without unlocking, importing or saving the secret. */
+export async function publicFromPrivateKey(input: string) {
+  const key = await readSingleKey(input, "PRIVATE");
+  if (!key.isPrivate()) throw new Error("Expected a private key.");
+  const pub = key.toPublic();
+  const fingerprint = normalizeFingerprint(pub.getFingerprint());
+  if (!fingerprint || fingerprint !== normalizeFingerprint(key.getFingerprint()) || pub.isPrivate()) {
+    throw new Error("Could not match the public key to this private key.");
+  }
+  return {
+    public: { fingerprint, publicKeyArmored: pub.armor() },
+    encrypted: !key.isDecrypted(),
+  };
+}
+
+/** Serialize the parsed public packets only, never the raw registration field. */
+export async function publicKeyForRegistration(input: string): Promise<string> {
+  if (containsPrivateKeyBlock(input)) throw new Error("Only the public key can be registered.");
+  const key = await readSingleKey(input, "PUBLIC");
+  return key.toPublic().armor();
 }
 
 /**
@@ -1173,20 +1210,19 @@ export async function generateAndKeepOnDevice(options?: {
   } catch (error) {
     throw new Error(formatCryptoError(error, "Generate key on this device"));
   }
-  const encrypted = await privateKeyIsEncrypted(pair.privateKeyArmored);
+  const { public: identity, encrypted } = await publicFromPrivateKey(pair.privateKeyArmored);
+  if (identity.fingerprint !== pair.fingerprint) {
+    throw new Error("The generated key pair does not match.");
+  }
   try {
     const deviceKey = await saveDeviceKey({
-      fingerprint: pair.fingerprint,
-      publicKeyArmored: pair.publicKeyArmored,
+      ...identity,
       privateKeyArmored: pair.privateKeyArmored,
       encrypted,
       profileLabel: pair.profileLabel,
     });
     return {
-      public: {
-        fingerprint: pair.fingerprint,
-        publicKeyArmored: pair.publicKeyArmored,
-      },
+      public: identity,
       deviceKey,
       profileLabel: pair.profileLabel,
     };
@@ -1375,7 +1411,9 @@ async function buildEncryptConfig(
     };
   }
 
-  if (enc.aeadProtect) {
+  // OpenPGP requires AEAD with Argon2. Without it even capable browsers
+  // would always fall back to iterated S2K on the default export path.
+  if (enc.s2k === "argon2" || enc.aeadProtect) {
     config.aeadProtect = true;
     const mode = enc.aeadMode || "gcm";
     config.preferredAEADAlgorithm = openpgp.enums.aead[mode];
