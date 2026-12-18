@@ -1,4 +1,5 @@
 import { AdminMarketOrders } from "./AdminMarketOrders";
+import { PublicKeyActions, PublicKeyRecovery, StoredKeyBackup } from "./PublicKeyTools";
 import { AdminMarketDesk } from "./AdminMarketDesk";
 import { marketSignInDestination } from "./marketNavigation";
 import React, { Suspense } from "react";
@@ -134,6 +135,20 @@ export function AppChunk0({ b, standaloneFeed }: { b: GlobeApi; standaloneFeed: 
     if (mapView === "nearby") void loadNearbyPaths(false);
   }, [mapView, loadLocalTransit, loadNearbyPaths]);
 
+  const recovery = (
+    <PublicKeyRecovery
+      key={`${authMode}-${selectedDeviceFp}-${Boolean(regPublicKey)}`}
+      device={authMode === "login" ? selectedDeviceKey : null}
+      disabled={authBusy}
+      onUse={(publicKey) => {
+        clearSensitiveAuthState();
+        setAuthError("");
+        setRegPublicKey(publicKey);
+        setAuthMode("register");
+      }}
+    />
+  );
+
   return (
     <>
 {(authMessage || authError) && (
@@ -207,6 +222,11 @@ export function AppChunk0({ b, standaloneFeed }: { b: GlobeApi; standaloneFeed: 
 
             {authMode === "register" ? (
               <>
+                {!generatedPublic && recovery}
+                <p className="auth-field-hint">
+                  Create both keys together. This browser saves the private key and fills
+                  in the matching public key for registration.
+                </p>
                 <label className="auth-field">
                   <span>Key algorithm / size / protocol</span>
                   <select
@@ -300,21 +320,21 @@ export function AppChunk0({ b, standaloneFeed }: { b: GlobeApi; standaloneFeed: 
                   >
                     {authBusy
                       ? "Working…"
-                      : "Generate key on this device"}
+                      : generatedPublic ? "Create another key pair" : "Create key pair"}
                   </button>
                 </div>
 
                 {generatedPublic && (
                   <div className="auth-export-panel">
                     <div className="auth-fp-block">
-                      <div>
-                        Fingerprint:{" "}
+                      <div role="status">
+                        <strong>Key pair ready</strong><br />
                         <code>
                           {formatFingerprint(generatedPublic.fingerprint)}
                         </code>
                       </div>
                       {(() => {
-                        const selected = getKeyGenProfile(keyGenProfile);
+                        const selected = getKeyGenProfile(generatedPublic.profile);
                         const meta = SAFETY_LEVEL_META[selected.safety];
                         return (
                           <div className="auth-safety-inline">
@@ -335,10 +355,11 @@ export function AppChunk0({ b, standaloneFeed }: { b: GlobeApi; standaloneFeed: 
                         );
                       })()}
                       <div>
-                        Private key is stored on this device only (IndexedDB).
-                        It is never uploaded. Register publishes the public key.
+                        Your private key is saved on this device. Only the public
+                        key goes to Globe when you register.
                       </div>
-                      {!getKeyGenProfile(keyGenProfile).canRegister && (
+                      <PublicKeyActions key={generatedPublic.fingerprint} identity={generatedPublic} />
+                      {!getKeyGenProfile(generatedPublic.profile).canRegister && (
                         <p className="auth-safety-warn">
                           This size/protocol is below app registration policy
                           (export-only).
@@ -346,9 +367,11 @@ export function AppChunk0({ b, standaloneFeed }: { b: GlobeApi; standaloneFeed: 
                       )}
                     </div>
 
-                    <div className="auth-section-title">
-                      Optional backup file (local only)
-                    </div>
+                    <details className="auth-key-tool" key={generatedPublic.fingerprint}>
+                    <summary>Back up private key (.asc)</summary>
+                    <p className="auth-field-hint">
+                      Save this file somewhere safe. A public key alone cannot restore access.
+                    </p>
                     <label className="auth-field">
                       <span>Symmetric cipher</span>
                       <select
@@ -456,13 +479,13 @@ export function AppChunk0({ b, standaloneFeed }: { b: GlobeApi; standaloneFeed: 
                     <label className="auth-check">
                       <input
                         type="checkbox"
-                        checked={exportAead}
+                        checked={exportS2k === "argon2" || exportAead}
                         onChange={(e) => setExportAead(e.target.checked)}
-                        disabled={authBusy}
+                        disabled={authBusy || exportS2k === "argon2"}
                       />
                       AEAD-protect secret key packets
                     </label>
-                    {exportAead && (
+                    {(exportS2k === "argon2" || exportAead) && (
                       <label className="auth-field">
                         <span>AEAD mode</span>
                         <select
@@ -518,23 +541,32 @@ export function AppChunk0({ b, standaloneFeed }: { b: GlobeApi; standaloneFeed: 
                       >
                         {authBusy
                           ? "Exporting…"
-                          : "Download backup .asc (optional)"}
+                          : "Download private backup .asc"}
                       </button>
                     </div>
+                    </details>
                   </div>
                 )}
 
                 <label className="auth-field">
                   <span>Public key (only thing sent to server)</span>
                   <textarea
+                    aria-label="Public key for registration"
                     value={regPublicKey}
                     onChange={(e) => setRegPublicKey(e.target.value)}
+                    readOnly={Boolean(generatedPublic)}
                     disabled={authBusy}
                     rows={4}
                     spellCheck={false}
-                    placeholder="Generated automatically — public key only"
+                    placeholder="Create a pair above or paste an OpenPGP public key"
                   />
                 </label>
+                {generatedPublic && (
+                  <button type="button" className="auth-switch" disabled={authBusy}
+                    onClick={clearSensitiveAuthState}>
+                    Use a different public key
+                  </button>
+                )}
                 {authError && (
                   <div className="auth-inline-error">{authError}</div>
                 )}
@@ -544,15 +576,15 @@ export function AppChunk0({ b, standaloneFeed }: { b: GlobeApi; standaloneFeed: 
                     disabled={
                       authBusy ||
                       !regPublicKey.trim() ||
-                      (Boolean(generatedPublic) &&
-                        !getKeyGenProfile(keyGenProfile).canRegister)
+                      (generatedPublic !== null &&
+                        !getKeyGenProfile(generatedPublic.profile).canRegister)
                     }
                     onClick={() => void registerWithPublicKey()}
                   >
                     {authBusy
                       ? "Registering…"
                       : generatedPublic &&
-                          !getKeyGenProfile(keyGenProfile).canRegister
+                          !getKeyGenProfile(generatedPublic.profile).canRegister
                         ? "Cannot register (safety floor)"
                         : "Register & stay signed in"}
                   </button>
@@ -562,6 +594,7 @@ export function AppChunk0({ b, standaloneFeed }: { b: GlobeApi; standaloneFeed: 
                     disabled={authBusy}
                     onClick={() => {
                       setAuthError("");
+                      clearSensitiveAuthState();
                       void refreshDeviceKeys();
                       setAuthMode("login");
                     }}
@@ -647,6 +680,10 @@ export function AppChunk0({ b, standaloneFeed }: { b: GlobeApi; standaloneFeed: 
                   </div>
                 )}
 
+                {recovery}
+                {selectedDeviceKey && (
+                  <StoredKeyBackup key={selectedDeviceKey.fingerprint} device={selectedDeviceKey} />
+                )}
                 <button
                   type="button"
                   className="auth-switch"

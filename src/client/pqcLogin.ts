@@ -18,7 +18,6 @@ import {
   signMlDsaLogin,
 } from "./mlDsa";
 import { downloadLocalPrivateFile } from "./privateKeyFile";
-import { mountDeviceKeyExport } from "./deviceKeyExport";
 
 const ML_ORDER: MlDsaSuiteId[] = ["ml-dsa65", "ml-dsa87", "ml-dsa44"];
 const SLH_SHA2: SlhDsaSuiteId[] = [
@@ -331,7 +330,6 @@ function watchLogin(): void {
     if (modal instanceof HTMLElement && !modal.querySelector("#globe-pqc-login")) {
       mountPqcLogin();
     }
-    if (modal instanceof HTMLElement) mountDeviceKeyExport();
   } finally {
     patching = false;
   }
