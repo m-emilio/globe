@@ -129,7 +129,7 @@ npx wrangler secret put TRANSIT_PUBLICAPI_V4
 
 ### Market report subscription and hardware
 
-`/market` keeps the auditing catalog, areas of practice, report templates, and order history. Two sections sit between the templates and Your orders:
+`/market` keeps the auditing catalog, areas of practice, report templates, and order history. Signed-in members can download 18 editable Word audit templates from `/market#templates` (`/market-reports/*.docx`). The Worker serves those files from `BILLING_KV` keys `market:template:v1:<name>.docx`, then falls back to the matching file in `public/market-reports/` when a key is missing. Rebuild the five food-safety and accessibility templates with `python3 scripts/build-market-templates.py`. Two sections sit between the templates and Your orders:
 
 - **Market Executive Summary Reports** — nightly BTC, ETH, Zcash, MSTR (and MSTR derivatives) and MSTC ETF summary, published at 8:00 PM Eastern. Everyone sees the description. The latest report and the archive open only for an account with `marketReportAccess` or an admin. Links are `/market/executive-reports/:id`; the Worker checks the session and redirects. The destination URL is not included in the public JSON.
 - **Hardware** — smart cards, readers, drones, and services stored in `BILLING_KV`. Seed listings are placeholders with no price (“Contact for quote”). Admins add, edit, delete, or hide listings from Menu → Admin (`/?admin=market`).

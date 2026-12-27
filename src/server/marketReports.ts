@@ -1,10 +1,23 @@
 import { getSessionUser, type AuthEnv } from "./auth";
 
 const reports = new Set([
-  "cmmc", "fedramp", "fips", "gdpr", "glba", "hipaa", "ics-ot", "iso-27001", "itar", "nerc-cip", "nist", "pci-dss", "sox",
+  "ada", "cmmc", "fedramp", "fips", "fsma", "gdpr", "gfsi", "glba", "haccp", "hipaa",
+  "ics-ot", "iso-22000", "iso-27001", "itar", "nerc-cip", "nist", "pci-dss", "sox",
 ]);
 
-export async function marketReport(request: Request, env: AuthEnv): Promise<Response> {
+type ReportEnv = AuthEnv & { ASSETS?: Fetcher };
+
+async function templateBody(file: string, env: ReportEnv, request: Request): Promise<ArrayBuffer | null> {
+  const stored = await env.BILLING_KV?.get(`market:template:v1:${file}.docx`, "arrayBuffer");
+  if (stored) return stored;
+  if (!env.ASSETS) return null;
+  const assetUrl = new URL(`/market-reports/${file}.docx`, request.url);
+  const asset = await env.ASSETS.fetch(new Request(assetUrl.toString(), { method: "GET" }));
+  if (!asset.ok) return null;
+  return asset.arrayBuffer();
+}
+
+export async function marketReport(request: Request, env: ReportEnv): Promise<Response> {
   const headers = { "cache-control": "private, no-store", vary: "Cookie" };
   const file = /^\/market-reports\/([a-z0-9-]+)\.docx$/.exec(new URL(request.url).pathname)?.[1];
   const head = request.method === "HEAD";
@@ -12,7 +25,7 @@ export async function marketReport(request: Request, env: AuthEnv): Promise<Resp
   if (!await getSessionUser(request, env)) {
     return new Response(null, { status: 303, headers: { ...headers, location: "/?signin=market-templates" } });
   }
-  const body = await env.BILLING_KV?.get(`market:template:v1:${file}.docx`, "arrayBuffer");
+  const body = await templateBody(file, env, request);
   if (!body) return new Response(head ? null : "Report temporarily unavailable", { status: 503, headers });
   return new Response(head ? null : body, {
     headers: {

@@ -80,7 +80,18 @@ for (const id of order) {
   cursor = at;
 }
 assert.match(page, /Identity and physical access/);
+assert.match(page, /18 frameworks/);
 assert.match(page, /market-reports\/fedramp\.docx/);
+const reports = readFileSync("src/server/marketReports.ts", "utf8");
+for (const file of ["hipaa", "fips", "pci-dss", "sox", "gdpr", "glba", "nerc-cip", "nist", "iso-27001", "itar", "ics-ot", "cmmc", "fedramp", "ada", "fsma", "haccp", "iso-22000", "gfsi"]) {
+  assert.match(page, new RegExp(`market-reports/${file}\\.docx`));
+  assert.match(reports, new RegExp(`"${file}"`));
+}
+for (const file of ["ada", "fsma", "haccp", "iso-22000", "gfsi"]) {
+  const bytes = readFileSync(`public/market-reports/${file}.docx`);
+  assert.equal(bytes.subarray(0, 2).toString(), "PK");
+  assert.ok(bytes.length > 20_000, file);
+}
 assert.match(page, /id="cart"/);
 assert.match(page, /id="market-carousel"/);
 assert.match(page, /id="carousel-prev"/);
