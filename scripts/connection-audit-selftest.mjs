@@ -19,6 +19,7 @@ const local = new Miniflare({
   name: config.name, compatibilityDate: config.compatibility_date, modules: true,
   script: bundle.outputFiles[0].text, cf: false, kvNamespaces: ["BILLING_KV"],
   bindings: { ADMIN_FINGERPRINTS: signingKey.getFingerprint(), LOG_HASH_PEPPER: randomBytes(32).toString("hex") },
+  ratelimits: Object.fromEntries(config.ratelimits.map(binding => [binding.name, { simple: binding.simple }])),
   durableObjects: Object.fromEntries(config.durable_objects.bindings.map(b =>
     [b.name, { className: b.class_name, useSQLite: true }])),
   outboundService: () => new Response(null, { status: 503 }),

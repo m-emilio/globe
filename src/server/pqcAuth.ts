@@ -8,12 +8,10 @@ import {
   assertNoPrivateKeyMaterial,
   authFingerprintStorageKey,
   authUserStorageKey,
-  clientIp,
   enforceIpKeyLimit,
   issueLoginSession,
   normalizeFingerprint,
   rememberIpKey,
-  rateLimitDurable,
   readJsonBody,
   type AuthEnv,
   type SecurityHeadersFn,
@@ -208,14 +206,6 @@ export async function registerPqcUser(
   env: AuthEnv,
   applySecurityHeaders?: SecurityHeadersFn,
 ): Promise<Response> {
-  const limited = await rateLimitDurable(
-    env,
-    `auth:register:${clientIp(request)}`,
-    5,
-    60_000,
-    applySecurityHeaders,
-  );
-  if (limited) return limited;
   if (!env.BILLING_KV) {
     return json(
       { error: "kv_missing", message: "BILLING_KV is required for auth." },
@@ -379,14 +369,6 @@ export async function createPqcRegisterChallenge(
   env: AuthEnv,
   applySecurityHeaders?: SecurityHeadersFn,
 ): Promise<Response> {
-  const limited = await rateLimitDurable(
-    env,
-    `auth:register-challenge:${clientIp(request)}`,
-    10,
-    60_000,
-    applySecurityHeaders,
-  );
-  if (limited) return limited;
   if (!env.BILLING_KV) {
     return json(
       { error: "kv_missing", message: "BILLING_KV is required for auth." },
@@ -469,14 +451,6 @@ export async function createPqcChallenge(
   env: AuthEnv,
   applySecurityHeaders?: SecurityHeadersFn,
 ): Promise<Response> {
-  const limited = await rateLimitDurable(
-    env,
-    `auth:challenge:${clientIp(request)}`,
-    10,
-    60_000,
-    applySecurityHeaders,
-  );
-  if (limited) return limited;
   if (!env.BILLING_KV) {
     return json(
       { error: "kv_missing", message: "BILLING_KV is required for auth." },
@@ -546,14 +520,6 @@ export async function loginPqcUser(
   env: AuthEnv,
   applySecurityHeaders?: SecurityHeadersFn,
 ): Promise<Response> {
-  const limited = await rateLimitDurable(
-    env,
-    `auth:login:${clientIp(request)}`,
-    10,
-    60_000,
-    applySecurityHeaders,
-  );
-  if (limited) return limited;
   if (!env.BILLING_KV) {
     return json(
       { error: "kv_missing", message: "BILLING_KV is required for auth." },
