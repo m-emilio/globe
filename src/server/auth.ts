@@ -19,6 +19,7 @@ import * as openpgp from "openpgp";
 import { BodyLimitError, readBoundedRequestText } from "./boundedBody";
 import { sessionReference, type SessionGuard } from "./sessionContainment";
 import { accountHash, pqcLogDigest, privilegeSeal, readLogPepper } from "./pqcLogHash";
+import { rateLimitClientIp, type SensitiveLimitEnv } from "./sensitiveRateLimit";
 
 const SESSION_COOKIE = "globe_session";
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 30; // 30 days
@@ -31,7 +32,7 @@ const SESSION_TOKEN_RE = /^[a-f0-9]{32,128}$/i;
 /** Cap concurrent sessions per user; oldest pruned on login */
 const MAX_SESSIONS_PER_USER = 8;
 
-export type AuthEnv = SessionGuard & {
+export type AuthEnv = SessionGuard & SensitiveLimitEnv & {
   BILLING_KV?: KVNamespace;
   /** When "1" / "true", transit also requires a paid entitlement on the user. */
   TRANSIT_REQUIRE_PAYMENT?: string;
@@ -490,14 +491,7 @@ function looksLikePublicKey(armored: string): boolean {
  * never trust X-Forwarded-For (clients can spoof it and bypass limits).
  */
 export function clientIp(request: Request): string {
-  const cf =
-    request.headers.get("cf-connecting-ip")?.trim() ||
-    (typeof request.cf?.clientIp === "string"
-      ? request.cf.clientIp.trim()
-      : "");
-  if (cf && cf.length <= 64) return cf;
-  // Intentionally ignore X-Forwarded-For / X-Real-IP
-  return "unknown";
+  return rateLimitClientIp(request);
 }
 
 /** Default max JSON body for auth/admin/billing POSTs (public key is ≤32k). */
@@ -553,7 +547,8 @@ function rateLimitedResponse(
 
 /**
  * In-isolate sliding-window rate limit (best-effort only).
- * Prefer rateLimitDurable for auth/admin — Workers isolates do not share memory.
+ * Isolates do not share this map. Public preview, feed, and other
+ * non-credential routes use it. Auth, admin, and elevation do not.
  */
 export function rateLimitOrNull(
   key: string,
@@ -582,10 +577,13 @@ export function rateLimitOrNull(
 }
 
 /**
- * Durable rate limit for auth/admin:
- * 1) In-isolate memory (strong when requests stick to one isolate)
- * 2) BILLING_KV fixed window (soft global across isolates; KV is eventually
- *    consistent so slight overshoot is possible, still blocks multi-isolate spam)
+ * Best-effort limit for public preview and other non-sensitive routes.
+ * 1) In-isolate memory (only the isolate that handled the request)
+ * 2) BILLING_KV fixed window (eventually consistent, read-then-write)
+ *
+ * KV errors fail open so a storage blip does not blank public reads.
+ * Do not call this for login, admin, elevation, or payment grants.
+ * Those routes use enforceSensitiveLimit and fail closed.
  */
 export async function rateLimitDurable(
   env: { BILLING_KV?: KVNamespace },
@@ -617,7 +615,7 @@ export async function rateLimitDurable(
       expirationTtl: ttlSec,
     });
   } catch {
-    // Local limit already applied above.
+    // Non-sensitive callers only. A KV error must not block public previews.
     return null;
   }
   return null;
@@ -1158,15 +1156,6 @@ export async function registerUser(
   env: AuthEnv,
   applySecurityHeaders?: SecurityHeadersFn,
 ): Promise<Response> {
-  const limited = await rateLimitDurable(
-    env,
-    `auth:register:${clientIp(request)}`,
-    5,
-    60_000,
-    applySecurityHeaders,
-  );
-  if (limited) return limited;
-
   if (!env.BILLING_KV) {
     return json(
       { error: "kv_missing", message: "BILLING_KV is required for auth." },
@@ -1425,15 +1414,6 @@ export async function createRegisterChallenge(
   env: AuthEnv,
   applySecurityHeaders?: SecurityHeadersFn,
 ): Promise<Response> {
-  const limited = await rateLimitDurable(
-    env,
-    `auth:register-challenge:${clientIp(request)}`,
-    10,
-    60_000,
-    applySecurityHeaders,
-  );
-  if (limited) return limited;
-
   if (!env.BILLING_KV) {
     return json(
       { error: "kv_missing", message: "BILLING_KV is required for auth." },
@@ -1567,15 +1547,6 @@ export async function createAuthChallenge(
   env: AuthEnv,
   applySecurityHeaders?: SecurityHeadersFn,
 ): Promise<Response> {
-  const limited = await rateLimitDurable(
-    env,
-    `auth:challenge:${clientIp(request)}`,
-    10,
-    60_000,
-    applySecurityHeaders,
-  );
-  if (limited) return limited;
-
   if (!env.BILLING_KV) {
     return json(
       { error: "kv_missing", message: "BILLING_KV is required for auth." },
@@ -1705,15 +1676,6 @@ export async function loginUser(
   env: AuthEnv,
   applySecurityHeaders?: SecurityHeadersFn,
 ): Promise<Response> {
-  const limited = await rateLimitDurable(
-    env,
-    `auth:login:${clientIp(request)}`,
-    10,
-    60_000,
-    applySecurityHeaders,
-  );
-  if (limited) return limited;
-
   if (!env.BILLING_KV) {
     return json(
       { error: "kv_missing", message: "BILLING_KV is required for auth." },
@@ -1969,14 +1931,6 @@ export async function adoptSessionToken(
   env: AuthEnv,
   applySecurityHeaders?: SecurityHeadersFn,
 ): Promise<Response> {
-  const limited = await rateLimitDurable(
-    env,
-    `auth:adopt:${clientIp(request)}`,
-    20,
-    60_000,
-    applySecurityHeaders,
-  );
-  if (limited) return limited;
   if (!adoptOriginAllowed(request)) {
     return json(
       {

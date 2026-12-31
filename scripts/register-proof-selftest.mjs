@@ -23,6 +23,9 @@ const local = new Miniflare({
   cf: false,
   kvNamespaces: ["BILLING_KV"],
   bindings: { LOG_HASH_PEPPER: randomBytes(32).toString("hex") },
+  ratelimits: Object.fromEntries(
+    config.ratelimits.map((binding) => [binding.name, { simple: binding.simple }]),
+  ),
   durableObjects: Object.fromEntries(
     config.durable_objects.bindings.map((binding) => [
       binding.name,
