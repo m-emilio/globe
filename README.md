@@ -88,12 +88,16 @@ Used for users, sessions, challenges, and optional payment records.
 | `POST /api/auth/register-challenge` | `{ publicKeyArmored }` → one-time registration message to sign |
 | `POST /api/auth/register` | `{ publicKeyArmored, challengeId, signatureArmored }` → user + `sessionToken` |
 | `POST /api/auth/challenge` | `{ fingerprint }` → one-time message to sign |
-| `POST /api/auth/pqc/register-challenge` | `{ suite, publicKeyB64 }` → one-time ML-DSA registration message to sign |
+| `POST /api/auth/pqc/register-challenge` | `{ suite, publicKeyB64 }` → one-time post-quantum registration message to sign. Suites include ML-DSA, SLH-DSA, LMS, and XMSS. |
 | `POST /api/auth/pqc/register` | `{ suite, publicKeyB64, challengeId, signatureB64 }` → user + `sessionToken` |
 | `POST /api/auth/login` | `{ fingerprint, challengeId, signatureArmored }` → user + `sessionToken` |
 | `POST /api/auth/adopt-token` | `{ sessionToken }` → set cookie (URL handoff) |
 | `POST /api/auth/logout` | Clear session |
 | `GET /api/auth/me` | Current user + `sessionToken` echo |
+
+### CNSA 2.0 suites
+
+NSA CNSA 2.0 asks for ML-KEM-1024, ML-DSA-87, AES-256, and SHA-384 or SHA-512. LMS and XMSS are the approved hash-based signature algorithms for software and firmware. HSS and XMSS^MT are not offered. Existing OpenPGP, ML-DSA, SLH-DSA, and ML-KEM suites stay available. LMS and XMSS keys are stateful: each signature advances the key on this device, and a key stops signing when its tree is used up.
 
 ### Rate limits
 

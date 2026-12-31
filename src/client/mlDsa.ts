@@ -18,10 +18,12 @@ import {
   pqcRegisterContext,
   pqcRegisterMessageMatches,
   verifyPqcSignature,
+  isHashSigSuite,
   type MlDsaSuiteId,
   type PqcSigSuiteId,
   type SlhDsaSuiteId,
 } from "../server/pqcVerify";
+import { hashSigKeygen, hashSigSign, packHashTree, unpackHashTree } from "../server/hashSig";
 import { decodeMldsa87PrivateAsc } from "../server/mldsaAsc";
 import {
   globePrivateFile,
@@ -82,6 +84,7 @@ type StoredKey = {
   publicKeyB64: string;
   wrappedSecretB64: string;
   wrapIvB64: string;
+  treeB64?: string;
   createdAt: string;
 };
 
@@ -229,6 +232,34 @@ async function unwrapSecret(row: StoredKey): Promise<Uint8Array> {
   }
 }
 
+async function signWithStoredKey(
+  row: StoredKey,
+  secret: Uint8Array,
+  message: string,
+  context: Uint8Array,
+): Promise<Uint8Array> {
+  if (!isHashSigSuite(row.suite)) {
+    return SIGNERS[row.suite as MlDsaSuiteId | SlhDsaSuiteId].sign(new TextEncoder().encode(message), secret, { context });
+  }
+  if (!row.treeB64) throw new Error("This hash-based key is missing its signature tree.");
+  const nodeSize = row.suite.startsWith("lms-sha256-192") ? 24 : 32;
+  const treeBytes = b64ToFixedBytes(row.treeB64, atob(row.treeB64.replace(/\s+/g, "")).length);
+  const signed = hashSigSign(
+    row.suite,
+    new TextEncoder().encode(message),
+    secret,
+    context,
+    unpackHashTree(treeBytes, nodeSize),
+  );
+  const wrapped = await wrapSecret(signed.secretKey);
+  const next: StoredKey = { ...row, wrappedSecretB64: wrapped.wrappedSecretB64, wrapIvB64: wrapped.wrapIvB64 };
+  await withDb("readwrite", KEY_STORE, async (store) => {
+    await idbReq(store.put(next));
+  });
+  signed.secretKey.fill(0);
+  return signed.signature;
+}
+
 async function sha256Hex(bytes: Uint8Array): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -244,7 +275,7 @@ export async function createMlDsaDeviceKey(suite: PqcSigSuiteId): Promise<{
   if (existing.some((row) => row.suite === suite)) {
     throw new Error(`This device already has a ${PQC_SIG_SUITES[suite].label} key. Remove it before creating another.`);
   }
-  const pair = SIGNERS[suite].keygen();
+  const pair = isHashSigSuite(suite) ? hashSigKeygen(suite) : SIGNERS[suite as MlDsaSuiteId | SlhDsaSuiteId].keygen();
   try {
     if (pair.publicKey.length !== PQC_SIG_SUITES[suite].publicKey) {
       throw new Error("Could not generate that ML-DSA key.");
@@ -258,6 +289,7 @@ export async function createMlDsaDeviceKey(suite: PqcSigSuiteId): Promise<{
       publicKeyB64,
       wrappedSecretB64: wrapped.wrappedSecretB64,
       wrapIvB64: wrapped.wrapIvB64,
+      treeB64: "tree" in pair ? bytesToB64(packHashTree(pair.tree)) : undefined,
       createdAt: new Date().toISOString(),
     };
     await withDb("readwrite", KEY_STORE, async (store) => {
@@ -374,9 +406,7 @@ export async function signMlDsaRegister(
   }
   const secret = await unwrapSecret(row);
   try {
-    const signature = SIGNERS[suite].sign(new TextEncoder().encode(message), secret, {
-      context: pqcRegisterContext(),
-    });
+    const signature = await signWithStoredKey(row, secret, message, pqcRegisterContext());
     try {
       if (signature.length !== PQC_SIG_SUITES[suite].signature) {
         throw new Error("Could not register with this post-quantum key.");
@@ -408,9 +438,7 @@ export async function signMlDsaLogin(
   }
   const secret = await unwrapSecret(row);
   try {
-    const signature = SIGNERS[suite].sign(new TextEncoder().encode(message), secret, {
-      context: pqcLoginContext(),
-    });
+    const signature = await signWithStoredKey(row, secret, message, pqcLoginContext());
     try {
       if (signature.length !== PQC_SIG_SUITES[suite].signature) {
         throw new Error("Could not sign in with this post-quantum key.");
@@ -451,9 +479,7 @@ export async function signStoredPqcMessage(fingerprint: string, message: string)
   if (!row) throw new Error("Create the post-quantum admin key on this device first.");
   const secret = await unwrapSecret(row);
   try {
-    const signature = SIGNERS[row.suite].sign(new TextEncoder().encode(message), secret, {
-      context: pqcLoginContext(),
-    });
+    const signature = await signWithStoredKey(row, secret, message, pqcLoginContext());
     try {
       if (signature.length !== PQC_SIG_SUITES[row.suite].signature) {
         throw new Error("Could not sign the admin elevation challenge.");
