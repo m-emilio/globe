@@ -6,6 +6,7 @@
  * - At rest: AES-GCM wrapped with a **non-extractable** WebCrypto key (device-bound).
  *   Browsers do not expose a secret hardware serial; this is the secure equivalent.
  * - Register/login never upload the private key — only public key + challenge signatures
+ * - Registration requires a device signature over a fresh registration challenge
  * - Login = “use device key” (optional OpenPGP passphrase only if the key itself is encrypted)
  * - Session: **HttpOnly cookie only** (no session token in sessionStorage / JS)
  */
@@ -1160,7 +1161,7 @@ export async function signInWithDeviceKey(options: {
       /could not verify signature/i.test(base)
     ) {
       throw new Error(
-        `${base} If this is a newly generated key, open Create identity → Register & stay signed in first (public key only). Also use a normal browser tab (not private/in-app), then try Sign in again.`,
+        `${base} If this is a newly generated key, open Create identity → Register & stay signed in first. Also use a normal browser tab (not private/in-app), then try Sign in again.`,
       );
     }
     if (code === "rate_limited") {
@@ -1897,6 +1898,64 @@ export async function buildChallengeLoginPayload(options: {
 
   const payload = {
     fingerprint: challenge.fingerprint || fingerprint,
+    challengeId: challenge.challengeId,
+    signatureArmored,
+  };
+  assertPayloadHasNoPrivateKey(payload);
+  return payload;
+}
+
+/**
+ * Build registration body for POST /api/auth/register.
+ * The private key stays on the device. The server receives the public key and a
+ * signature over a fresh registration challenge.
+ */
+export async function buildRegisterPayload(options: {
+  publicKeyArmored: string;
+  privateKeyArmored: string;
+  passphrase?: string;
+}): Promise<{
+  publicKeyArmored: string;
+  challengeId: string;
+  signatureArmored: string;
+}> {
+  const publicKeyArmored = await publicKeyForRegistration(options.publicKeyArmored);
+  const openpgp = await ensureOpenPgp();
+  const publicKey = await openpgp.readKey({ armoredKey: publicKeyArmored });
+  const publicFingerprint = normalizeFingerprint(publicKey.getFingerprint());
+  const privateFingerprint = await fingerprintFromPrivateKey(options.privateKeyArmored);
+  if (!publicFingerprint || publicFingerprint !== privateFingerprint) {
+    throw new Error("Registration needs the matching private key on this device.");
+  }
+
+  const challengeRes = await authFetch("/api/auth/register-challenge", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ publicKeyArmored }),
+  });
+  const challenge = await readJsonResponse<{
+    challengeId?: string;
+    message?: string;
+    fingerprint?: string;
+    error?: string;
+  }>(challengeRes, "Could not start registration challenge");
+  if (!challengeRes.ok || !challenge.challengeId || !challenge.message) {
+    throw new Error(
+      challenge.message || challenge.error || "Could not start registration challenge",
+    );
+  }
+  if (!challenge.message.startsWith("globe-register:v1:")) {
+    throw new Error("The registration challenge did not match this device key.");
+  }
+
+  const signatureArmored = await signChallenge(
+    challenge.message,
+    options.privateKeyArmored,
+    options.passphrase,
+  );
+
+  const payload = {
+    publicKeyArmored,
     challengeId: challenge.challengeId,
     signatureArmored,
   };

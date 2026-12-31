@@ -24,10 +24,12 @@ import {
   assertPqcSigLengths,
   b64ToFixedBytes,
   buildPqcLoginMessage,
+  buildPqcRegisterMessage,
   bytesToB64,
   decodeStoredPublicKey,
   encodeStoredPublicKey,
   isPqcSigSuite,
+  pqcRegisterContext,
   verifyPqcSignature,
   type PqcSigSuiteId,
 } from "./pqcVerify";
@@ -90,6 +92,14 @@ function challengeUsedKey(id: string): string {
   return `auth:pqc-challenge-used:${id}`;
 }
 
+function registerChallengeKey(id: string): string {
+  return `auth:pqc-register-challenge:${id}`;
+}
+
+function registerChallengeUsedKey(id: string): string {
+  return `auth:pqc-register-challenge-used:${id}`;
+}
+
 async function fingerprintOf(publicKey: Uint8Array): Promise<string | null> {
   const digest = await crypto.subtle.digest("SHA-256", publicKey);
   return normalizeFingerprint(
@@ -129,6 +139,70 @@ function suiteFrom(body: Record<string, unknown>): PqcSigSuiteId | null {
   return suite;
 }
 
+async function parsePqcPublicKey(
+  suite: PqcSigSuiteId,
+  publicKeyB64: unknown,
+  applySecurityHeaders?: SecurityHeadersFn,
+): Promise<{ publicKey: Uint8Array; fingerprint: string } | { error: Response }> {
+  if (typeof publicKeyB64 !== "string") {
+    return {
+      error: json(
+        {
+          error: "invalid_public_key",
+          message: "Choose a post-quantum suite and send the public key only.",
+        },
+        400,
+        applySecurityHeaders,
+      ),
+    };
+  }
+  if (publicKeyB64.length > MAX_PUBLIC_CHARS || looksLikeSecretText(publicKeyB64)) {
+    return { error: privateKeyRejected(applySecurityHeaders) };
+  }
+
+  let publicKey: Uint8Array;
+  try {
+    assertPqcSigLengths(suite);
+    const peeked = b64ToFixedBytes(publicKeyB64, atob(publicKeyB64.replace(/\s+/g, "")).length);
+    const expected = PQC_SIG_SUITES[suite];
+    if (
+      peeked.length === expected.secretKey &&
+      expected.secretKey !== expected.publicKey
+    ) {
+      peeked.fill(0);
+      throw new Error("private_key_rejected");
+    }
+    if (peeked.length !== expected.publicKey) {
+      peeked.fill(0);
+      throw new Error("invalid_length");
+    }
+    publicKey = peeked;
+  } catch (error) {
+    if (error instanceof Error && error.message === "private_key_rejected") {
+      return { error: privateKeyRejected(applySecurityHeaders) };
+    }
+    return {
+      error: json(
+        { error: "invalid_public_key", message: "That public key does not match the selected ML-DSA suite." },
+        400,
+        applySecurityHeaders,
+      ),
+    };
+  }
+
+  const fingerprint = await fingerprintOf(publicKey);
+  if (!fingerprint) {
+    return {
+      error: json(
+        { error: "invalid_public_key", message: "That public key does not match the selected ML-DSA suite." },
+        400,
+        applySecurityHeaders,
+      ),
+    };
+  }
+  return { publicKey, fingerprint };
+}
+
 export async function registerPqcUser(
   request: Request,
   env: AuthEnv,
@@ -153,8 +227,7 @@ export async function registerPqcUser(
   const read = await readObject(request, applySecurityHeaders);
   if ("error" in read) return read.error;
   const suite = suiteFrom(read.body);
-  const publicKeyB64 = read.body.publicKeyB64;
-  if (!suite || typeof publicKeyB64 !== "string") {
+  if (!suite) {
     return json(
       {
         error: "invalid_public_key",
@@ -164,46 +237,9 @@ export async function registerPqcUser(
       applySecurityHeaders,
     );
   }
-  if (publicKeyB64.length > MAX_PUBLIC_CHARS || looksLikeSecretText(publicKeyB64)) {
-    return privateKeyRejected(applySecurityHeaders);
-  }
-
-  let publicKey: Uint8Array;
-  try {
-    assertPqcSigLengths(suite);
-    const peeked = b64ToFixedBytes(publicKeyB64, atob(publicKeyB64.replace(/\s+/g, "")).length);
-    const expected = PQC_SIG_SUITES[suite];
-    if (
-      peeked.length === expected.secretKey &&
-      expected.secretKey !== expected.publicKey
-    ) {
-      peeked.fill(0);
-      throw new Error("private_key_rejected");
-    }
-    if (peeked.length !== expected.publicKey) {
-      peeked.fill(0);
-      throw new Error("invalid_length");
-    }
-    publicKey = peeked;
-  } catch (error) {
-    if (error instanceof Error && error.message === "private_key_rejected") {
-      return privateKeyRejected(applySecurityHeaders);
-    }
-    return json(
-      { error: "invalid_public_key", message: "That public key does not match the selected ML-DSA suite." },
-      400,
-      applySecurityHeaders,
-    );
-  }
-
-  const fingerprint = await fingerprintOf(publicKey);
-  if (!fingerprint) {
-    return json(
-      { error: "invalid_public_key", message: "That public key does not match the selected ML-DSA suite." },
-      400,
-      applySecurityHeaders,
-    );
-  }
+  const parsed = await parsePqcPublicKey(suite, read.body.publicKeyB64, applySecurityHeaders);
+  if ("error" in parsed) return parsed.error;
+  const { publicKey, fingerprint } = parsed;
 
   const existing = await env.BILLING_KV.get(authFingerprintStorageKey(fingerprint));
   if (existing) {
@@ -215,6 +251,102 @@ export async function registerPqcUser(
       409,
       applySecurityHeaders,
     );
+  }
+
+  const challengeId =
+    typeof read.body.challengeId === "string" ? read.body.challengeId.trim() : "";
+  const signatureB64 =
+    typeof read.body.signatureB64 === "string" ? read.body.signatureB64.trim() : "";
+  if (
+    !/^[a-f0-9]{16,128}$/i.test(challengeId) ||
+    !signatureB64 ||
+    signatureB64.length > MAX_SIGNATURE_CHARS
+  ) {
+    return json(
+      {
+        error: "signature_required",
+        message: "Registration requires a device signature over a fresh challenge.",
+      },
+      400,
+      applySecurityHeaders,
+    );
+  }
+  if (looksLikeSecretText(signatureB64)) return privateKeyRejected(applySecurityHeaders);
+
+  const usedKey = registerChallengeUsedKey(challengeId);
+  const alreadyUsed = await env.BILLING_KV.get(usedKey);
+  if (alreadyUsed) {
+    return json(
+      {
+        error: "invalid_challenge",
+        message: "Challenge expired or already used. Request a new one.",
+      },
+      401,
+      applySecurityHeaders,
+    );
+  }
+  await env.BILLING_KV.put(usedKey, "1", {
+    expirationTtl: CHALLENGE_TTL_SECONDS + 60,
+  });
+
+  const challengeRaw = await env.BILLING_KV.get(registerChallengeKey(challengeId));
+  if (challengeRaw) await env.BILLING_KV.delete(registerChallengeKey(challengeId));
+  if (!challengeRaw) {
+    return json(
+      {
+        error: "invalid_challenge",
+        message: "Challenge expired or already used. Request a new one.",
+      },
+      401,
+      applySecurityHeaders,
+    );
+  }
+
+  let challenge: ChallengeRecord;
+  try {
+    challenge = JSON.parse(challengeRaw) as ChallengeRecord;
+  } catch {
+    return json({ error: "invalid_challenge" }, 401, applySecurityHeaders);
+  }
+  if (
+    challenge.fingerprint !== fingerprint ||
+    challenge.suite !== suite ||
+    new Date(challenge.expiresAt).getTime() <= Date.now()
+  ) {
+    return json(
+      {
+        error: "invalid_challenge",
+        message: "Challenge expired or does not match this key.",
+      },
+      401,
+      applySecurityHeaders,
+    );
+  }
+
+  let signature: Uint8Array;
+  try {
+    signature = b64ToFixedBytes(signatureB64, PQC_SIG_SUITES[suite].signature);
+  } catch (error) {
+    if (error instanceof Error && error.message === "private_key_rejected") {
+      return privateKeyRejected(applySecurityHeaders);
+    }
+    return json({ error: "auth_failed", message: "Could not verify signature." }, 401, applySecurityHeaders);
+  }
+
+  let verified = false;
+  try {
+    verified = verifyPqcSignature(
+      suite,
+      signature,
+      challenge.message,
+      publicKey,
+      pqcRegisterContext(),
+    );
+  } catch {
+    verified = false;
+  }
+  if (!verified) {
+    return json({ error: "auth_failed", message: "Could not verify signature." }, 401, applySecurityHeaders);
   }
 
   const capped = await enforceIpKeyLimit(env, request, fingerprint, applySecurityHeaders);
@@ -238,6 +370,96 @@ export async function registerPqcUser(
     user,
     "Public key registered. The ML-DSA private key stays on this device.",
     201,
+    applySecurityHeaders,
+  );
+}
+
+export async function createPqcRegisterChallenge(
+  request: Request,
+  env: AuthEnv,
+  applySecurityHeaders?: SecurityHeadersFn,
+): Promise<Response> {
+  const limited = await rateLimitDurable(
+    env,
+    `auth:register-challenge:${clientIp(request)}`,
+    10,
+    60_000,
+    applySecurityHeaders,
+  );
+  if (limited) return limited;
+  if (!env.BILLING_KV) {
+    return json(
+      { error: "kv_missing", message: "BILLING_KV is required for auth." },
+      503,
+      applySecurityHeaders,
+    );
+  }
+
+  const read = await readObject(request, applySecurityHeaders);
+  if ("error" in read) return read.error;
+  const suite = suiteFrom(read.body);
+  if (!suite) {
+    return json(
+      {
+        error: "invalid_public_key",
+        message: "Choose a post-quantum suite and send the public key only.",
+      },
+      400,
+      applySecurityHeaders,
+    );
+  }
+  const parsed = await parsePqcPublicKey(suite, read.body.publicKeyB64, applySecurityHeaders);
+  if ("error" in parsed) return parsed.error;
+
+  const existing = await env.BILLING_KV.get(authFingerprintStorageKey(parsed.fingerprint));
+  if (existing) {
+    return json(
+      {
+        error: "fingerprint_taken",
+        message: "This key is already registered. Sign in with the device that holds the private key.",
+      },
+      409,
+      applySecurityHeaders,
+    );
+  }
+
+  const origin = new URL(request.url).origin;
+  const challengeId = randomId(16);
+  const nonce = randomId(16);
+  const expiresAtMs = Date.now() + CHALLENGE_TTL_SECONDS * 1000;
+  let message: string;
+  try {
+    message = buildPqcRegisterMessage({
+      origin,
+      suite,
+      fingerprint: parsed.fingerprint,
+      nonce,
+      expiresAtMs,
+    });
+  } catch {
+    return json({ error: "invalid_login", message: "Could not start registration." }, 400, applySecurityHeaders);
+  }
+
+  const record: ChallengeRecord = {
+    fingerprint: parsed.fingerprint,
+    suite,
+    message,
+    createdAt: new Date().toISOString(),
+    expiresAt: new Date(expiresAtMs).toISOString(),
+  };
+  await env.BILLING_KV.put(registerChallengeKey(challengeId), JSON.stringify(record), {
+    expirationTtl: CHALLENGE_TTL_SECONDS,
+  });
+
+  return json(
+    {
+      challengeId,
+      message,
+      expiresAt: record.expiresAt,
+      fingerprint: parsed.fingerprint,
+      suite,
+    },
+    200,
     applySecurityHeaders,
   );
 }

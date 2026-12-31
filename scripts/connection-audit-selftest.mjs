@@ -49,10 +49,29 @@ const waitFor = async (check) => {
   }
   assert.fail("Timed out waiting for connection activity");
 };
+const registerSigned = async (publicKeyArmored, privateKeyArmored) => {
+  const challengeRes = await req("/api/auth/register-challenge", {}, { publicKeyArmored });
+  assert.equal(challengeRes.status, 200);
+  const challenge = await challengeRes.json();
+  const key = await pgp.readPrivateKey({ armoredKey: privateKeyArmored });
+  const signatureArmored = await pgp.sign({
+    message: await pgp.createMessage({ text: challenge.message }),
+    signingKeys: key,
+    detached: true,
+  });
+  return req("/api/auth/register", {}, {
+    publicKeyArmored,
+    challengeId: challenge.challengeId,
+    signatureArmored,
+  });
+};
 try {
   assert.equal((await req(audit)).status, 401);
   assert.equal((await req(audit, {}, {})).status, 405);
-  const register = await req("/api/auth/register", {}, { publicKeyArmored: publicKey });
+  const unsigned = await req("/api/auth/register", {}, { publicKeyArmored: publicKey });
+  assert.equal(unsigned.status, 400);
+  assert.equal((await unsigned.json()).error, "signature_required");
+  const register = await registerSigned(publicKey, privateKey);
   assert.equal(register.status, 201);
   const cookie = register.headers.get("set-cookie").split(";")[0];
   assert.equal((await req(audit, { cookie })).status, 403);
@@ -66,7 +85,7 @@ try {
   const other = await pgp.generateKey({
     type: "ecc", curve: "curve25519Legacy", userIDs: [{ name: "Ordinary user" }],
   });
-  const ordinary = await req("/api/auth/register", {}, { publicKeyArmored: other.publicKey });
+  const ordinary = await registerSigned(other.publicKey, other.privateKey);
   assert.equal(ordinary.status, 201);
   const ordinaryCookie = ordinary.headers.get("set-cookie").split(";")[0];
   assert.equal((await req(audit, { cookie: ordinaryCookie, "x-admin-elevation": elevationToken })).status, 403);

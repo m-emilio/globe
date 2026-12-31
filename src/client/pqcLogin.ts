@@ -16,6 +16,7 @@ import {
   exportStoredPqcPrivateKey,
   listMlDsaDeviceKeys,
   signMlDsaLogin,
+  signMlDsaRegister,
 } from "./mlDsa";
 import { downloadLocalPrivateFile } from "./privateKeyFile";
 
@@ -60,7 +61,7 @@ async function postJson(
   try {
     const data = (await response.json()) as { error?: unknown; challengeId?: unknown; message?: unknown; suite?: unknown; fingerprint?: unknown };
     if (typeof data.error === "string") code = data.error;
-    if (response.ok && path.endsWith("/challenge")) {
+    if (response.ok && (path.endsWith("/challenge") || path.endsWith("/register-challenge"))) {
       const challengeId = typeof data.challengeId === "string" ? data.challengeId : "";
       const message = typeof data.message === "string" ? data.message : "";
       const suite = typeof data.suite === "string" ? data.suite : "";
@@ -83,6 +84,7 @@ function fixedError(code: string, status: number): string {
   if (code === "private_key_rejected") return "The private key stays on this device.";
   if (code === "fingerprint_taken") return "This key is already registered. Sign in with this device.";
   if (code === "invalid_challenge") return "That sign-in challenge expired. Try again.";
+  if (code === "signature_required") return "Registration requires a signature from this device.";
   if (code === "auth_failed") return "Could not verify the ML-DSA signature.";
   if (code === "key_limit") return "This network already has 3 sign-in keys. Sign in with an existing key from this device.";
   if (code === "kv_missing") return "Sign-in storage is not available right now.";
@@ -261,9 +263,32 @@ export function mountPqcLogin(): void {
     setStatus("Creating the ML-DSA key on this device…");
     void createMlDsaDeviceKey(suite)
       .then(async (created) => {
+        const challenge = await postJson("/api/auth/pqc/register-challenge", {
+          suite: created.suite,
+          publicKeyB64: created.publicKeyB64,
+        });
+        if (!challenge.ok) {
+          if (challenge.code === "fingerprint_taken") {
+            await signInWith(suite);
+            return;
+          }
+          if (challenge.code === "invalid_public_key" || challenge.code === "private_key_rejected") {
+            await deleteMlDsaDeviceKey(suite);
+          }
+          throw new Error(fixedError(challenge.code, challenge.status));
+        }
+        const parts = challenge.code.split("\n");
+        const challengeId = parts[0] || "";
+        const message = parts.slice(3).join("\n");
+        if (!/^[\da-f]{16,128}$/i.test(challengeId) || !message) {
+          throw new Error("ML-DSA sign-in failed.");
+        }
+        const signed = await signMlDsaRegister(suite, message, location.origin);
         const registered = await postJson("/api/auth/pqc/register", {
           suite: created.suite,
           publicKeyB64: created.publicKeyB64,
+          challengeId,
+          signatureB64: signed.signatureB64,
         });
         if (registered.ok) {
           location.reload();
