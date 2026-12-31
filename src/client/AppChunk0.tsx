@@ -15,6 +15,7 @@ import { NearbyMap, TransitPanelContent } from "./lazyPanels";
 import { AdminManageAdmins } from "./AdminManageAdmins";
 import { AdminContainment } from "./AdminContainment";
 import { AdminConnectionAudit } from "./AdminConnectionAudit";
+import { AdminBlueTeam } from "./AdminBlueTeam";
 import { DEFAULT_WEATHER_LOCATION, formatForecastDay, formatForecastHour } from "./globeModel";
 
 type AccessMark = "stripe" | "admin" | "unrecorded" | null;
@@ -879,6 +880,7 @@ export function AppChunk0({ b, standaloneFeed }: { b: GlobeApi; standaloneFeed: 
                 )}
 
                 <AdminContainment elevated={adminElevationValid()} />
+                <AdminBlueTeam elevated={adminElevationValid()} />
 
                 <AdminManageAdmins
                   adminElevationValid={adminElevationValid}
