@@ -33,8 +33,15 @@ import {
   isElevatePath,
   isSensitiveAdminPath,
 } from "./sensitiveRateLimit";
+import { noteLimiterDenial } from "./blueTeamSignals";
+import { networkHash, readLogPepper } from "./pqcLogHash";
+import { rateLimitClientIp } from "./sensitiveRateLimit";
 import { logAuthResponse, type LoginFamily, type LoginPhase } from "./loginLog";
 import { rejectIfAuthBanned } from "./authBan";
+import { setSiemSink, flushSiem, emitSiem } from "./siemEmit";
+import { emitAccess, emitCspReport, requestNetwork } from "./siemHttp";
+import { networkPauseResponse } from "./siemHold";
+import { readBoundedText } from "./boundedBody";
 import {
   adminClaimSession,
   adminClaimStripeUsers,
@@ -67,6 +74,7 @@ import {
   retiredPurpleTeamRoute,
   adminPurpleTeamPage,
   adminPurpleTeamCt,
+  adminBlueTeam,
 } from "./admin";
 import { CANARY_PATH, purpleTeamDirectory } from "./purpleTeamDirectory";
 import {
@@ -137,6 +145,12 @@ import {
   sanitizeChatText,
 } from "../shared";
 import type { Connection, ConnectionContext } from "partyserver";
+
+setSiemSink(async (env, event) => {
+  const source = env as Env;
+  if (!source.PURPLE_TEAM_DIRECTORY) return;
+  await purpleTeamDirectory(source).ingest(event);
+});
 
 /** Signed-in (valid PGP session cookie) — full Live Feed / marker capacity */
 const MAX_ACTIVE_CONNECTIONS = 500;
@@ -418,6 +432,7 @@ const CONTENT_SECURITY_POLICY = [
   // 'self' covers same-origin fetch + WebSocket (PartyKit). No open ws:/wss: wildcards.
   "connect-src 'self' https://api.open-meteo.com https://geocoding-api.open-meteo.com",
   "form-action 'self'",
+  "report-uri /api/csp-report",
   // No upgrade-insecure-requests: breaks local http://127.0.0.1 wrangler dev.
   // Production is HTTPS at the edge.
 ].join("; ");
@@ -4540,13 +4555,26 @@ export { ConnectionAuditStore } from "./connectionAuditStore";
 export { PurpleTeamHost } from "./purpleTeamHost";
 export { PurpleTeamDirectory } from "./purpleTeamDirectory";
 
-const worker = {
+const routeWorker = {
   async fetch(
     request: Request,
     env: Env,
     ctx: ExecutionContext,
   ): Promise<Response> {
     const url = new URL(request.url);
+
+    if (url.pathname === "/api/csp-report") {
+      if (request.method !== "POST") return methodNotAllowedResponse("POST");
+      const limited = await rateLimitDurable(env, "csp:" + (requestNetwork(request, env) || "none"), 30, 60_000, applySecurityHeaders);
+      if (limited) return limited;
+      try {
+        emitCspReport(env, request, await readBoundedText(request.body, 4096));
+      } catch {
+        // A bad report is ignored.
+      }
+      ctx.waitUntil(flushSiem());
+      return new Response(null, { status: 204 });
+    }
 
     if (url.pathname === CONNECTION_CHECK_PATH) {
       if (!isReadApiMethod(request)) return methodNotAllowedResponse();
@@ -4826,7 +4854,16 @@ const worker = {
         ["auth", authAction],
         writeSecurityHeaders,
       );
-      if (limited) return withoutResponseBodyForHead(request, limited);
+      if (limited) {
+        const pepper = readLogPepper(env);
+        const ip = rateLimitClientIp(request);
+        void noteLimiterDenial(env, {
+          limiter: "AUTH_LIMITER",
+          status: limited.status === 503 ? 503 : 429,
+          network: ip !== "unknown" && pepper ? networkHash(ip, pepper) : "",
+        });
+        return withoutResponseBodyForHead(request, limited);
+      }
     }
     if (isSensitiveAdminPath(url.pathname)) {
       const limited = await enforceSensitiveLimit(
@@ -4836,7 +4873,16 @@ const worker = {
         ["admin"],
         writeSecurityHeaders,
       );
-      if (limited) return withoutResponseBodyForHead(request, limited);
+      if (limited) {
+        const pepper = readLogPepper(env);
+        const ip = rateLimitClientIp(request);
+        void noteLimiterDenial(env, {
+          limiter: "ADMIN_LIMITER",
+          status: limited.status === 503 ? 503 : 429,
+          network: ip !== "unknown" && pepper ? networkHash(ip, pepper) : "",
+        });
+        return withoutResponseBodyForHead(request, limited);
+      }
     }
     if (isElevatePath(url.pathname)) {
       const limited = await enforceSensitiveLimit(
@@ -4846,7 +4892,16 @@ const worker = {
         ["elevate"],
         writeSecurityHeaders,
       );
-      if (limited) return withoutResponseBodyForHead(request, limited);
+      if (limited) {
+        const pepper = readLogPepper(env);
+        const ip = rateLimitClientIp(request);
+        void noteLimiterDenial(env, {
+          limiter: "ELEVATE_LIMITER",
+          status: limited.status === 503 ? 503 : 429,
+          network: ip !== "unknown" && pepper ? networkHash(ip, pepper) : "",
+        });
+        return withoutResponseBodyForHead(request, limited);
+      }
     }
 
     // --- Auth (OpenPGP challenge–response + HttpOnly session cookie) ---
@@ -5132,6 +5187,24 @@ const worker = {
       return adminSessionContainment(request, env, applySecurityHeaders);
     }
 
+    if (url.pathname === "/api/admin/blue-team" || url.pathname.startsWith("/api/admin/blue-team/")) {
+      if (request.method !== "GET" && request.method !== "HEAD" && request.method !== "POST") {
+        return methodNotAllowedResponse("GET, HEAD, POST");
+      }
+      return withoutResponseBodyForHead(
+        request,
+        await adminBlueTeam(request, env, applySecurityHeaders),
+      );
+    }
+
+    if (url.pathname === "/admin/blue-team" || url.pathname === "/admin/blue-team/") {
+      if (!isReadApiMethod(request)) return methodNotAllowedResponse();
+      return withoutResponseBodyForHead(
+        request,
+        await adminBlueTeam(request, env, applySecurityHeaders),
+      );
+    }
+
     if (url.pathname === RECON_CERTIFICATE_PATH || url.pathname === RECON_CERTIFICATE_PATH + "/") {
       if (!isReadApiMethod(request)) return methodNotAllowedResponse();
       return withoutResponseBodyForHead(request, await adminPurpleTeamRecon(request, env, applySecurityHeaders));
@@ -5161,7 +5234,7 @@ const worker = {
       if (!isReadApiMethod(request) && request.method !== "POST") return methodNotAllowedResponse("GET, HEAD, POST");
       return withoutResponseBodyForHead(
         request,
-        await adminSecurityOperations(request, env, applySecurityHeaders, (probe) => worker.fetch(probe, env, ctx)),
+        await adminSecurityOperations(request, env, applySecurityHeaders, (probe) => routeWorker.fetch(probe, env, ctx)),
       );
     }
 
@@ -5357,6 +5430,42 @@ const worker = {
       }),
       request,
     );
+  },
+};
+
+const worker = {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const started = Date.now();
+    const paused = await networkPauseResponse(request, env, (headers) => applySecurityHeaders(headers, request));
+    if (paused) {
+      emitAccess(request, env, paused, started);
+      ctx.waitUntil(flushSiem());
+      return paused;
+    }
+    let response: Response;
+    try {
+      response = await routeWorker.fetch(request, env, ctx);
+    } catch (error) {
+      emitSiem(env, {
+        source: "worker",
+        category: "error",
+        severity: "high",
+        action: "unhandled",
+        outcome: "error",
+        status: 500,
+        method: request.method,
+        path: new URL(request.url).pathname,
+      });
+      ctx.waitUntil(flushSiem());
+      throw error;
+    }
+    emitAccess(request, env, response, started);
+    ctx.waitUntil(flushSiem());
+    return response;
+  },
+  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    if (!env.PURPLE_TEAM_DIRECTORY) return;
+    ctx.waitUntil(purpleTeamDirectory(env).correlate(Date.now()).then(() => undefined, () => undefined));
   },
 } satisfies ExportedHandler<Env>;
 

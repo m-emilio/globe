@@ -11,6 +11,7 @@
 import Stripe from "stripe";
 import { marketOrders, marketSessionPattern as CHECKOUT_SESSION_ID, type MarketOrderBindings, type MarketPurchase } from "./marketOrderStore";
 import { BodyLimitError, readBoundedRequestText } from "./boundedBody";
+import { emitSiem } from "./siemEmit";
 import {
   integrationIdentifier,
   isMarketMetadata,
@@ -713,6 +714,7 @@ export async function handleStripeWebhook(
   }
 
   if (!env.BILLING_KV) {
+    emitSiem(env, { source: "kv", category: "error", severity: "medium", action: "webhook", outcome: "error", status: 503 });
     return json(
       { error: "kv_missing" },
       { status: 503 },
@@ -722,6 +724,7 @@ export async function handleStripeWebhook(
 
   const signature = request.headers.get("stripe-signature");
   if (!signature) {
+    emitSiem(env, { source: "billing", category: "billing", severity: "high", action: "webhook", outcome: "fail", status: 400, detail: { reason: "missing" } });
     return json(
       { error: "stripe_signature_missing" },
       { status: 400 },
@@ -746,6 +749,7 @@ export async function handleStripeWebhook(
       webhookSecret,
     );
   } catch {
+    emitSiem(env, { source: "billing", category: "billing", severity: "high", action: "webhook", outcome: "fail", status: 400, detail: { reason: "invalid" } });
     return json(
       {
         error: "stripe_signature_invalid",
@@ -755,6 +759,7 @@ export async function handleStripeWebhook(
       applySecurityHeaders,
     );
   }
+  emitSiem(env, { source: "billing", category: "billing", severity: "info", action: "webhook", outcome: "ok", status: 200, detail: { type: event.type.slice(0, 60) } });
 
   if (
     event.type === "checkout.session.completed" ||

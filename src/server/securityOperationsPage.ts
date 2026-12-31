@@ -2,6 +2,7 @@ import { compareWithBaseline, type HostView } from "./purpleTeamHost";
 import { purpleTeamPage } from "./purpleTeamPage";
 import { RECON_PATH } from "./purpleTeamRecon";
 import { escapeHtml, showChecks, type ToolResult } from "./purpleTeamTools";
+import { BLUE_TEAM_PATH } from "./blueTeamModel";
 import { OPERATIONS_PATH, RECENT_AUDIT_LIMIT, RECENT_LOGIN_LIMIT, type AlertRow } from "./securityOperationsModel";
 
 export type OperationsPageData = {
@@ -128,7 +129,7 @@ function renderDashboard(page: OperationsPageData): string {
 
 export function operationsPage(page: OperationsPageData, applySecurityHeaders: (headers: Headers) => void): Response {
   const navigation = `
-    <a href="${RECON_PATH}">Recon</a>
+    <a href="${RECON_PATH}">Recon</a><a href="${BLUE_TEAM_PATH}">Blue Team</a>
     ${page.archive ? `<a href="${OPERATIONS_PATH}">Back to Purple Team</a>` : ""}
     <a href="/api/admin/audit">Admin audit</a><a href="/api/admin/login-attempts">Sign-in activity</a>`;
   const content = `

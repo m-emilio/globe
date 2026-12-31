@@ -10,6 +10,7 @@ import {
   assessRed, ATTACK_TECHNIQUES, attackUrl, compareRed, cveSeverity, rankCves,
   type CveIntel, type ExposureHost, type RedAssessment, type RedChanges, type RedExtras, type RedFinding, type Severity,
 } from "./redTeamRecon";
+import { BLUE_TEAM_PATH } from "./blueTeamModel";
 import { OPERATIONS_PATH, PURPLE_TEAM_ROOT } from "./securityOperationsModel";
 
 type OwnConnection = Omit<ConnectionDetails, "sessionCookie"> & { address: ReconAddress | null };
@@ -722,6 +723,7 @@ export function reconPage(page: ReconPageData, applySecurityHeaders: (headers: H
     navigation: report ? "" : `
       ${page.domain ? `<a href="${RECON_PATH}">Recon home</a>` : ""}
       <a href="${RECON_CERTIFICATE_PATH}">Certificate inspector</a><a href="${OPERATIONS_PATH}">Globe operations</a>
+      <a href="${BLUE_TEAM_PATH}">Blue Team</a>
       <a href="${PURPLE_TEAM_ROOT}">Purple Team Recon (original)</a>`,
     content: report
       ? openAll(`<p class="small rt-report-meta">${escapeHtml(subject)} · generated ${escapeHtml(new Date().toISOString().replace("T", " ").slice(0, 16))} UTC · authorized assessment, passive lookups only</p>` +
