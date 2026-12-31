@@ -11,6 +11,7 @@ import { OPERATIONS_PATH, PURPLE_TEAM_ROOT } from "./securityOperationsModel";
 import {
   adoptSessionToken,
   createAuthChallenge,
+  createRegisterChallenge,
   getMe,
   getSessionUser,
   getUserById,
@@ -24,7 +25,7 @@ import {
   userHasFeatureAccess,
   type AuthEnv,
 } from "./auth";
-import { createPqcChallenge, loginPqcUser, registerPqcUser } from "./pqcAuth";
+import { createPqcChallenge, createPqcRegisterChallenge, loginPqcUser, registerPqcUser } from "./pqcAuth";
 import { createLabChallenge, loginLabUser, registerLabUser } from "./labAuth";
 import { logAuthResponse, type LoginFamily, type LoginPhase } from "./loginLog";
 import { rejectIfAuthBanned } from "./authBan";
@@ -4825,6 +4826,13 @@ const worker = {
       return loggedAuth("device", "register", () => registerUser(request, env, applySecurityHeaders));
     }
 
+    if (url.pathname === "/api/auth/register-challenge") {
+      if (request.method !== "POST") {
+        return methodNotAllowedResponse();
+      }
+      return loggedAuth("device", "challenge", () => createRegisterChallenge(request, env, applySecurityHeaders));
+    }
+
     if (url.pathname === "/api/auth/challenge") {
       if (request.method !== "POST") {
         return methodNotAllowedResponse();
@@ -4868,6 +4876,13 @@ const worker = {
         return methodNotAllowedResponse();
       }
       return loggedAuth("pqc", "register", () => registerPqcUser(request, env, applySecurityHeaders));
+    }
+
+    if (url.pathname === "/api/auth/pqc/register-challenge") {
+      if (request.method !== "POST") {
+        return methodNotAllowedResponse();
+      }
+      return loggedAuth("pqc", "challenge", () => createPqcRegisterChallenge(request, env, applySecurityHeaders));
     }
 
     if (url.pathname === "/api/auth/pqc/challenge") {

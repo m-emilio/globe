@@ -1,7 +1,8 @@
 /**
  * OpenPGP public-key auth for Cloudflare Workers (BILLING_KV).
  *
- * - Register: store validated **public** key only (fingerprint = primary identity)
+ * - Register: store validated **public** key only after a device signature over a
+ *   fresh registration challenge (fingerprint = primary identity)
  * - Login: client proves possession by signing a challenge with a **device-local**
  *   private key (never uploaded). Server only verifies the signature.
  * - No account password. Passphrase is only the OpenPGP key passphrase if the
@@ -25,6 +26,7 @@ const CHALLENGE_TTL_SECONDS = 180; // 3 minutes
 const MAX_PUBLIC_KEY_CHARS = 32_000;
 const MAX_SIGNATURE_CHARS = 16_000;
 const AUTH_PROTOCOL = "globe-auth:v1";
+const REGISTER_PROTOCOL = "globe-register:v1";
 const SESSION_TOKEN_RE = /^[a-f0-9]{32,128}$/i;
 /** Cap concurrent sessions per user; oldest pruned on login */
 const MAX_SESSIONS_PER_USER = 8;
@@ -450,6 +452,14 @@ function challengeKey(challengeId: string) {
 
 function challengeUsedKey(challengeId: string) {
   return `auth:challenge-used:${challengeId}`;
+}
+
+function registerChallengeKey(challengeId: string) {
+  return `auth:register-challenge:${challengeId}`;
+}
+
+function registerChallengeUsedKey(challengeId: string) {
+  return `auth:register-challenge-used:${challengeId}`;
 }
 
 function bufferToHex(buf: ArrayBuffer | Uint8Array) {
@@ -1165,7 +1175,11 @@ export async function registerUser(
     );
   }
 
-  let body: { publicKeyArmored?: string } = {};
+  let body: {
+    publicKeyArmored?: string;
+    challengeId?: string;
+    signatureArmored?: string;
+  } = {};
   try {
     body = (await readJsonBody(request)) as typeof body;
     if (!body || typeof body !== "object" || Array.isArray(body)) {
@@ -1251,6 +1265,121 @@ export async function registerUser(
     );
   }
 
+  const challengeId = body.challengeId?.trim() || "";
+  const signatureArmored = body.signatureArmored?.trim() || "";
+  if (
+    !challengeId ||
+    !/^[a-f0-9]{16,128}$/i.test(challengeId) ||
+    !signatureArmored ||
+    signatureArmored.length > MAX_SIGNATURE_CHARS
+  ) {
+    return json(
+      {
+        error: "signature_required",
+        message:
+          "Registration requires a device signature over a fresh challenge.",
+      },
+      { status: 400 },
+      applySecurityHeaders,
+    );
+  }
+  if (looksLikePrivateKey(signatureArmored)) {
+    return json(
+      {
+        error: "private_key_rejected",
+        message: "Send a detached signature, never a private key.",
+      },
+      { status: 400 },
+      applySecurityHeaders,
+    );
+  }
+
+  const usedKey = registerChallengeUsedKey(challengeId);
+  const alreadyUsed = await env.BILLING_KV.get(usedKey);
+  if (alreadyUsed) {
+    return json(
+      {
+        error: "invalid_challenge",
+        message: "Challenge expired or already used. Request a new one.",
+      },
+      { status: 401 },
+      applySecurityHeaders,
+    );
+  }
+  await env.BILLING_KV.put(usedKey, "1", {
+    expirationTtl: CHALLENGE_TTL_SECONDS + 60,
+  });
+
+  const challengeRaw = await env.BILLING_KV.get(registerChallengeKey(challengeId));
+  if (challengeRaw) {
+    await env.BILLING_KV.delete(registerChallengeKey(challengeId));
+  }
+  if (!challengeRaw) {
+    return json(
+      {
+        error: "invalid_challenge",
+        message: "Challenge expired or already used. Request a new one.",
+      },
+      { status: 401 },
+      applySecurityHeaders,
+    );
+  }
+
+  let challenge: ChallengeRecord;
+  try {
+    challenge = JSON.parse(challengeRaw) as ChallengeRecord;
+  } catch {
+    return json(
+      { error: "invalid_challenge" },
+      { status: 401 },
+      applySecurityHeaders,
+    );
+  }
+
+  if (
+    challenge?.fingerprint !== parsed.fingerprint ||
+    !challenge.message.startsWith(`${REGISTER_PROTOCOL}:`) ||
+    !hasUnexpiredTimestamp(challenge.expiresAt)
+  ) {
+    return json(
+      {
+        error: "invalid_challenge",
+        message: "Challenge expired or does not match this key.",
+      },
+      { status: 401 },
+      applySecurityHeaders,
+    );
+  }
+
+  try {
+    const publicKey = await openpgp.readKey({
+      armoredKey: parsed.publicKeyArmored,
+    });
+    const message = await openpgp.createMessage({ text: challenge.message });
+    const signature = await openpgp.readSignature({
+      armoredSignature: signatureArmored,
+    });
+    const result = await openpgp.verify({
+      message,
+      signature,
+      verificationKeys: publicKey,
+    });
+    const sig = result.signatures[0];
+    if (!sig) {
+      throw new Error("no_signature");
+    }
+    await sig.verified;
+  } catch {
+    return json(
+      {
+        error: "auth_failed",
+        message: "Could not verify signature.",
+      },
+      { status: 401 },
+      applySecurityHeaders,
+    );
+  }
+
   const capped = await enforceIpKeyLimit(env, request, parsed.fingerprint, applySecurityHeaders);
   if (capped) return capped;
 
@@ -1287,6 +1416,148 @@ export async function registerUser(
         "Public key registered. Keep the private key on your device for future sign-in (never upload it).",
     },
     201,
+    applySecurityHeaders,
+  );
+}
+
+export async function createRegisterChallenge(
+  request: Request,
+  env: AuthEnv,
+  applySecurityHeaders?: SecurityHeadersFn,
+): Promise<Response> {
+  const limited = await rateLimitDurable(
+    env,
+    `auth:register-challenge:${clientIp(request)}`,
+    10,
+    60_000,
+    applySecurityHeaders,
+  );
+  if (limited) return limited;
+
+  if (!env.BILLING_KV) {
+    return json(
+      { error: "kv_missing", message: "BILLING_KV is required for auth." },
+      { status: 503 },
+      applySecurityHeaders,
+    );
+  }
+
+  let body: { publicKeyArmored?: string } = {};
+  try {
+    body = (await readJsonBody(request)) as typeof body;
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return json(
+        { error: "invalid_json" },
+        { status: 400 },
+        applySecurityHeaders,
+      );
+    }
+    assertNoPrivateKeyMaterial(body);
+  } catch (error) {
+    if (error instanceof Error && error.message === "body_too_large") {
+      return bodyTooLargeResponse(applySecurityHeaders);
+    }
+    if (error instanceof Error && error.message === "private_key_rejected") {
+      return json(
+        {
+          error: "private_key_rejected",
+          message: "Do not send private keys to the server.",
+        },
+        { status: 400 },
+        applySecurityHeaders,
+      );
+    }
+    return json(
+      { error: "invalid_json" },
+      { status: 400 },
+      applySecurityHeaders,
+    );
+  }
+
+  const armored = body.publicKeyArmored?.trim() || "";
+  let parsed: Awaited<ReturnType<typeof parseAndValidatePublicKey>>;
+  try {
+    parsed = await parseAndValidatePublicKey(armored);
+  } catch (error) {
+    const code = error instanceof Error ? error.message : "invalid_public_key";
+    if (code === "private_key_rejected") {
+      return json(
+        {
+          error: "private_key_rejected",
+          message: "Do not send private keys to the server.",
+        },
+        { status: 400 },
+        applySecurityHeaders,
+      );
+    }
+    if (code === "weak_key") {
+      return json(
+        {
+          error: "weak_key",
+          message:
+            "Key too weak or unsupported (RSA must be ≥ 2048 bits; DSA/ElGamal rejected).",
+        },
+        { status: 400 },
+        applySecurityHeaders,
+      );
+    }
+    return json(
+      {
+        error: "invalid_public_key",
+        message: "Could not parse that OpenPGP public key.",
+      },
+      { status: 400 },
+      applySecurityHeaders,
+    );
+  }
+
+  const existingUserId = await env.BILLING_KV.get(
+    fingerprintKey(parsed.fingerprint),
+  );
+  if (existingUserId) {
+    return json(
+      {
+        error: "fingerprint_taken",
+        message:
+          "This key is already registered. Sign in with the device that holds the private key.",
+      },
+      { status: 409 },
+      applySecurityHeaders,
+    );
+  }
+
+  const origin = new URL(request.url).origin;
+  const challengeId = randomId(16);
+  const nonce = randomId(16);
+  const expiresAtMs = Date.now() + CHALLENGE_TTL_SECONDS * 1000;
+  const expiresAt = new Date(expiresAtMs).toISOString();
+  const message = [
+    REGISTER_PROTOCOL,
+    origin,
+    parsed.fingerprint,
+    nonce,
+    String(expiresAtMs),
+  ].join(":");
+
+  const record: ChallengeRecord = {
+    fingerprint: parsed.fingerprint,
+    message,
+    createdAt: new Date().toISOString(),
+    expiresAt,
+  };
+
+  await env.BILLING_KV.put(registerChallengeKey(challengeId), JSON.stringify(record), {
+    expirationTtl: CHALLENGE_TTL_SECONDS,
+  });
+
+  return json(
+    {
+      challengeId,
+      message,
+      expiresAt,
+      fingerprint: parsed.fingerprint,
+    },
+    { status: 200 },
     applySecurityHeaders,
   );
 }

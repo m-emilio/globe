@@ -15,6 +15,8 @@ import {
   isPqcSigSuite,
   pqcLoginContext,
   pqcLoginMessageMatches,
+  pqcRegisterContext,
+  pqcRegisterMessageMatches,
   verifyPqcSignature,
   type MlDsaSuiteId,
   type PqcSigSuiteId,
@@ -354,6 +356,40 @@ export async function deleteMlDsaDeviceKey(suite: PqcSigSuiteId): Promise<void> 
   });
 }
 
+export async function signMlDsaRegister(
+  suite: PqcSigSuiteId,
+  message: string,
+  origin: string,
+): Promise<{ fingerprint: string; signatureB64: string }> {
+  const rows = await withDb<StoredKey[]>("readonly", KEY_STORE, (store) =>
+    idbReq(store.getAll() as IDBRequest<StoredKey[]>),
+  );
+  const matches = rows
+    .filter((row) => row.suite === suite)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const row = matches[0];
+  if (!row) throw new Error(`Create a ${PQC_SIG_SUITES[suite].label} key on this device first.`);
+  if (!pqcRegisterMessageMatches(message, { origin, suite, fingerprint: row.fingerprint })) {
+    throw new Error("The registration challenge did not match this device key.");
+  }
+  const secret = await unwrapSecret(row);
+  try {
+    const signature = SIGNERS[suite].sign(new TextEncoder().encode(message), secret, {
+      context: pqcRegisterContext(),
+    });
+    try {
+      if (signature.length !== PQC_SIG_SUITES[suite].signature) {
+        throw new Error("Could not register with this post-quantum key.");
+      }
+      return { fingerprint: row.fingerprint, signatureB64: bytesToB64(signature) };
+    } finally {
+      wipe(signature);
+    }
+  } finally {
+    wipe(secret);
+  }
+}
+
 export async function signMlDsaLogin(
   suite: PqcSigSuiteId,
   message: string,
@@ -462,6 +498,30 @@ export async function mlDsaLoginSelfTest(): Promise<{ ok: true; suites: number }
       }
       const wrong = verifyPqcSignature(suite, signature, `${message}\n`, pair.publicKey);
       if (wrong) throw new Error("ML-DSA self-test failed: a different message verified");
+      const registerMessage = [
+        "globe-pqc-register:v1",
+        origin,
+        suite,
+        fingerprint,
+        "cd".repeat(16),
+        String(Date.now() + 60_000),
+      ].join("\n");
+      const registerSignature = SIGNERS[suite].sign(new TextEncoder().encode(registerMessage), pair.secretKey, {
+        context: pqcRegisterContext(),
+      });
+      try {
+        if (!pqcRegisterMessageMatches(registerMessage, { origin, suite, fingerprint })) {
+          throw new Error("ML-DSA self-test failed: register message fields");
+        }
+        if (!verifyPqcSignature(suite, registerSignature, registerMessage, pair.publicKey, pqcRegisterContext())) {
+          throw new Error("ML-DSA self-test failed: register signature did not verify");
+        }
+        if (verifyPqcSignature(suite, registerSignature, registerMessage, pair.publicKey)) {
+          throw new Error("ML-DSA self-test failed: login context accepted a register signature");
+        }
+      } finally {
+        wipe(registerSignature);
+      }
       count += 1;
     } finally {
       wipe(pair.secretKey);

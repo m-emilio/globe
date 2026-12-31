@@ -55,6 +55,29 @@ async function genClientStyle(profile = "curve25519") {
   return { privateKey: r.privateKey, publicKey: r.publicKey, fingerprint, algo: key.getAlgorithmInfo() };
 }
 
+async function registerWithKey(publicKeyArmored, privateKeyArmored) {
+  const chal = await api("/api/auth/register-challenge", {
+    method: "POST",
+    body: JSON.stringify({ publicKeyArmored }),
+  });
+  if (chal.status !== 200 || !chal.json?.challengeId) {
+    throw new Error("register challenge failed " + chal.status + " " + JSON.stringify(chal.json));
+  }
+  const priv = await openpgp.readPrivateKey({ armoredKey: privateKeyArmored });
+  const message = await openpgp.createMessage({ text: chal.json.message });
+  const signatureArmored = await openpgp.sign({
+    message, signingKeys: priv, detached: true, format: "armored",
+  });
+  return api("/api/auth/register", {
+    method: "POST",
+    body: JSON.stringify({
+      publicKeyArmored,
+      challengeId: chal.json.challengeId,
+      signatureArmored,
+    }),
+  });
+}
+
 async function loginWithKey(fingerprint, privateKeyArmored) {
   jar.clear();
   const chal = await api("/api/auth/challenge", {
@@ -105,10 +128,12 @@ for (const profile of ["curve25519", "nistP256"]) {
     jar.clear();
     const g = await genClientStyle(profile);
     console.log("  ..  algo", JSON.stringify(g.algo), "fp", g.fingerprint.slice(0, 12) + "…");
-    const reg = await api("/api/auth/register", {
+    const unsigned = await api("/api/auth/register", {
       method: "POST",
       body: JSON.stringify({ publicKeyArmored: g.publicKey }),
     });
+    ok(unsigned.status === 400 && unsigned.json?.error === "signature_required", "unsigned register rejected");
+    const reg = await registerWithKey(g.publicKey, g.privateKey);
     ok(reg.status === 201 || reg.status === 200, "register " + reg.status + " " + (reg.json?.error || ""));
     ok(reg.json?.user?.fingerprint, "user returned");
     ok(jar.has("globe_session"), "session cookie set");

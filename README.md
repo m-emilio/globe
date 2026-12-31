@@ -61,8 +61,8 @@ Local Transit requires a **PGP-authenticated session**. No Stripe MCP or payment
 
 ### How auth works
 
-1. In **Identity → Device key → New here? Create identity**, choose **Create key pair**. The browser saves the private key in IndexedDB, wrapped with a non-extractable AES-GCM key. It fills in the matching public key automatically. You can copy or download the public key and save a passphrase-protected private backup. **Register & stay signed in** sends only the public key to `POST /api/auth/register`.
-2. Worker stores fingerprint + public key and returns a **session token** (opaque server id) + HttpOnly cookie. This token is **not** a PGP private key.
+1. In **Identity → Device key → New here? Create identity**, choose **Create key pair**. The browser saves the private key in IndexedDB, wrapped with a non-extractable AES-GCM key. It fills in the matching public key automatically. You can copy or download the public key and save a passphrase-protected private backup. **Register & stay signed in** asks `POST /api/auth/register-challenge` for a one-time message, signs it with the device key, and sends the public key plus that signature to `POST /api/auth/register`.
+2. Worker stores fingerprint + public key only after that signature verifies, then returns a **session token** (opaque server id) + HttpOnly cookie. This token is **not** a PGP private key.
 3. **Sign in** uses the device key to sign a one-time challenge locally. The browser sends the signature to `POST /api/auth/login`. On a new device, import your private backup first.
 4. **API auth** accepts (in order): `Authorization: Bearer <sessionToken>`, `x-session-token`, cookie, or `?auth_token=` / `?session_token=`. URL tokens are adopted via `POST /api/auth/adopt-token` and stripped from the address bar.
 5. `GET /api/transit-nearby` returns **401** until a valid session is present.
@@ -85,8 +85,11 @@ Used for users, sessions, challenges, and optional payment records.
 
 | Route | Purpose |
 |-------|---------|
-| `POST /api/auth/register` | `{ publicKeyArmored }` → user + `sessionToken` |
+| `POST /api/auth/register-challenge` | `{ publicKeyArmored }` → one-time registration message to sign |
+| `POST /api/auth/register` | `{ publicKeyArmored, challengeId, signatureArmored }` → user + `sessionToken` |
 | `POST /api/auth/challenge` | `{ fingerprint }` → one-time message to sign |
+| `POST /api/auth/pqc/register-challenge` | `{ suite, publicKeyB64 }` → one-time ML-DSA registration message to sign |
+| `POST /api/auth/pqc/register` | `{ suite, publicKeyB64, challengeId, signatureB64 }` → user + `sessionToken` |
 | `POST /api/auth/login` | `{ fingerprint, challengeId, signatureArmored }` → user + `sessionToken` |
 | `POST /api/auth/adopt-token` | `{ sessionToken }` → set cookie (URL handoff) |
 | `POST /api/auth/logout` | Clear session |

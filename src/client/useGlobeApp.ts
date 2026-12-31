@@ -9,7 +9,7 @@ import { useConnectionSignals } from "./useConnectionSignals";
 import { clearPreviewCache, fetchPreviewJson, getPreviewCache, warmPreviewUrl } from "./previewCache";
 import type { ComtradePreview, NearbyPathsPreview, PkiVulnCve, PkiVulnSeverity, PkiVulnsPreview, SamContractsPreview, TradePulseLayer, TradePulsePreview, TransitNearbyPreview, UnGlobalPreview, UnodcHotspotsPreview, UnodcThemeId } from "../shared";
 import { CHAT_CLIENT_MAX_PER_WINDOW, CHAT_RATE_WINDOW_MS, sanitizeChatDisplayName, sanitizeChatText } from "../shared";
-import { authFetch, clearLastFingerprint, clearSessionToken, publicKeyForRegistration, deleteDeviceKey, downloadPrivateKeyFile, ensureOpenPgp, exportPrivateKeyToArmoredFile, formatFingerprint, generateAndKeepOnDevice, requestPersistentDeviceStorage, getDeviceKey, getPreferredDeviceKey, listDeviceKeys, preferredExportS2k, publicFromPrivateKey, readKeyFile, saveDeviceKey, setLastFingerprint, shortFingerprint, signChallenge, signInWithDeviceKey, type AeadModeId, type DeviceKeyRecord, type KeyGenProfileId, type PrivateKeyExportEncryption, type PublicIdentity, type S2kProtocolId, type SymmetricCipherId } from "./pgpAuth";
+import { authFetch, buildRegisterPayload, clearLastFingerprint, clearSessionToken, publicKeyForRegistration, deleteDeviceKey, downloadPrivateKeyFile, ensureOpenPgp, exportPrivateKeyToArmoredFile, formatFingerprint, generateAndKeepOnDevice, requestPersistentDeviceStorage, getDeviceKey, getPreferredDeviceKey, listDeviceKeys, preferredExportS2k, publicFromPrivateKey, readKeyFile, saveDeviceKey, setLastFingerprint, shortFingerprint, signChallenge, signInWithDeviceKey, type AeadModeId, type DeviceKeyRecord, type KeyGenProfileId, type PrivateKeyExportEncryption, type PublicIdentity, type S2kProtocolId, type SymmetricCipherId } from "./pgpAuth";
 import {
   BUTTON_RATE_LIMIT_MS,
   COMTRADE_SECTION_DESCRIPTIONS,
@@ -1078,11 +1078,30 @@ const isTradePulsePreview = getIsTradePulsePreview();
         throw new Error("Generate a device key first (or paste a public key).");
       }
       const publicKeyArmored = await publicKeyForRegistration(regPublicKey);
+      const openpgp = await ensureOpenPgp();
+      const publicKey = await openpgp.readKey({ armoredKey: publicKeyArmored });
+      const fingerprint = publicKey.getFingerprint().toLowerCase().replace(/[\s:]/g, "");
+      const deviceKey = await getDeviceKey(fingerprint);
+      if (!deviceKey) {
+        throw new Error(
+          "Registration needs the matching private key on this device. Create or import the key first.",
+        );
+      }
+      if (deviceKey.encrypted && !keyPassphrase) {
+        throw new Error(
+          "This device key is encrypted — enter the key passphrase (not an account password).",
+        );
+      }
+      const payload = await buildRegisterPayload({
+        publicKeyArmored,
+        privateKeyArmored: deviceKey.privateKeyArmored,
+        passphrase: deviceKey.encrypted ? keyPassphrase || undefined : undefined,
+      });
 
       const response = await authFetch("/api/auth/register", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ publicKeyArmored }),
+        body: JSON.stringify(payload),
       });
       const data = (await response.json()) as {
         user?: AuthUser;

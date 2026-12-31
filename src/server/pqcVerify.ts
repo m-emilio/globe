@@ -20,6 +20,8 @@ import {
 
 export const PQC_LOGIN_PROTOCOL = "globe-pqc-login:v1";
 export const PQC_LOGIN_CONTEXT_LABEL = "globe-pqc-login:v1";
+export const PQC_REGISTER_PROTOCOL = "globe-pqc-register:v1";
+export const PQC_REGISTER_CONTEXT_LABEL = "globe-pqc-register:v1";
 export const PQC_PUBLIC_PREFIX = "globe-ml-dsa:v1:";
 export const SLH_PUBLIC_PREFIX = "globe-slh-dsa:v1:";
 
@@ -109,6 +111,10 @@ export function pqcLoginContext(): Uint8Array {
   return new TextEncoder().encode(PQC_LOGIN_CONTEXT_LABEL);
 }
 
+export function pqcRegisterContext(): Uint8Array {
+  return new TextEncoder().encode(PQC_REGISTER_CONTEXT_LABEL);
+}
+
 export function assertMlDsaLengths(suite: MlDsaSuiteId): void {
   assertPqcSigLengths(suite);
 }
@@ -152,9 +158,47 @@ export function pqcLoginMessageMatches(
   message: string,
   expected: { origin: string; suite: PqcSigSuiteId; fingerprint: string },
 ): boolean {
+  return pqcChallengeMessageMatches(message, PQC_LOGIN_PROTOCOL, expected);
+}
+
+export function buildPqcRegisterMessage(parts: {
+  origin: string;
+  suite: PqcSigSuiteId;
+  fingerprint: string;
+  nonce: string;
+  expiresAtMs: number;
+}): string {
+  if (!isSafeOrigin(parts.origin)) throw new Error("invalid_origin");
+  if (!/^[a-f0-9]{64}$/.test(parts.fingerprint)) throw new Error("invalid_fingerprint");
+  if (!/^[a-f0-9]{32}$/.test(parts.nonce)) throw new Error("invalid_nonce");
+  if (!Number.isSafeInteger(parts.expiresAtMs) || parts.expiresAtMs <= 0) {
+    throw new Error("invalid_expiry");
+  }
+  return [
+    PQC_REGISTER_PROTOCOL,
+    parts.origin,
+    parts.suite,
+    parts.fingerprint,
+    parts.nonce,
+    String(parts.expiresAtMs),
+  ].join("\n");
+}
+
+export function pqcRegisterMessageMatches(
+  message: string,
+  expected: { origin: string; suite: PqcSigSuiteId; fingerprint: string },
+): boolean {
+  return pqcChallengeMessageMatches(message, PQC_REGISTER_PROTOCOL, expected);
+}
+
+function pqcChallengeMessageMatches(
+  message: string,
+  protocol: string,
+  expected: { origin: string; suite: PqcSigSuiteId; fingerprint: string },
+): boolean {
   const lines = message.split("\n");
   if (lines.length !== 6) return false;
-  if (lines[0] !== PQC_LOGIN_PROTOCOL) return false;
+  if (lines[0] !== protocol) return false;
   if (lines[1] !== expected.origin) return false;
   if (lines[2] !== expected.suite) return false;
   if (lines[3] !== expected.fingerprint) return false;
@@ -238,6 +282,7 @@ export function verifyPqcSignature(
   signature: Uint8Array,
   message: string,
   publicKey: Uint8Array,
+  context: Uint8Array = pqcLoginContext(),
 ): boolean {
   assertPqcSigLengths(suite);
   const expected = PQC_SIG_SUITES[suite];
@@ -247,6 +292,6 @@ export function verifyPqcSignature(
     return false;
   }
   return SIGNERS[suite].verify(signature, new TextEncoder().encode(message), publicKey, {
-    context: pqcLoginContext(),
+    context,
   });
 }
