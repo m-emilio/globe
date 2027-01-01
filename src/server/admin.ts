@@ -84,6 +84,7 @@ import { readConnectionAudit } from "./connectionAuditStore";
 import { BodyLimitError, readBoundedRequestText, readBoundedText } from "./boundedBody";
 import { CANARY_PATH, purpleTeamDirectory, purpleTeamHost, type PurpleTeamBindings } from "./purpleTeamDirectory";
 import { lookupPublicRecon, normalizeReconDomain, RECON_CERTIFICATE_PATH } from "./purpleTeamRecon";
+import { addressReconReport, domainReconReport } from "../reconGraphModel";
 import { lookupIpRecon } from "./reconIp";
 import { getCloudflareClientIp, readConnectionMetadata } from "./connectionMetadata";
 import { inspectMailPolicies, normalizeDkimSelector } from "./purpleTeamMail";
@@ -757,6 +758,9 @@ export async function adminPurpleTeamRecon(
     if (!unavailable && format) {
       return redReportResponse(format, address.value, assessRed(address.value, undefined, ipExtras), undefined, ipExtras, applySecurityHeaders);
     }
+    if (fields.get("action") === "export" && (request.headers.get("accept") ?? "").includes("application/json")) {
+      return json(addressReconReport(address.value, ipResults), { status: unavailable ? 503 : 200 }, applySecurityHeaders);
+    }
     return render({ domain: address.value, ipResults, extras: ipExtras, status: unavailable ? 503 : 200, printable });
   }
   const domain = normalizeReconDomain(input);
@@ -776,6 +780,10 @@ export async function adminPurpleTeamRecon(
     results.mail = await inspectMailPolicies(domain, results.dns, selector ?? undefined);
   }
   const unavailable = !results.certificates && results.dns.every(record => record.values === null);
+  if (fields.get("action") === "export" && (request.headers.get("accept") ?? "").includes("application/json")) {
+    if (unavailable) return json({ error: "sources_unavailable" }, { status: 503 }, applySecurityHeaders);
+    return json(domainReconReport(domain, results), { status: 200 }, applySecurityHeaders);
+  }
   if (unavailable) return render({
     domain, results, notice: "Public sources are unavailable. Retry to collect a snapshot.", status: 503,
   });
@@ -3367,7 +3375,7 @@ export async function adminRemoveAdmin(
 
 /**
  * Blue Team SIEM. GET is the console and its queries.
- * POST /api/admin/blue-team/act changes alerts, cases, rules, retention, or a sign-in pause.
+ * POST /api/admin/blue-team/act changes alerts, cases, rules, retention, a sign-in pause, or a bounded live-tail replay.
  */
 export async function adminBlueTeam(
   request: Request,
@@ -3397,7 +3405,7 @@ export async function adminBlueTeam(
     }
     let body: unknown;
     try {
-      body = await readJsonBody(request, 2048);
+      body = await readJsonBody(request, 4096);
     } catch (error) {
       return error instanceof BodyLimitError
         ? bodyTooLargeResponse(applySecurityHeaders)

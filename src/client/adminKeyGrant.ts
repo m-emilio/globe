@@ -30,27 +30,18 @@ async function signPrivilege(
     throw new Error("Unlock privileges first so the signature is tied to this admin key.");
   }
   const message = `${PRIVILEGE_PROTOCOL}|${action}|${target}|${adminFingerprint}`;
-  if (/^[a-f0-9]{64}$/.test(adminFingerprint)) {
-    const { signStoredPqcMessage } = await import("./mlDsa");
-    return { pqcSignature: await signStoredPqcMessage(adminFingerprint, message) };
-  }
-  const pgp = await import("./pgpAuth");
-  const device = (await pgp.getDeviceKey(adminFingerprint)) || (await pgp.getPreferredDeviceKey());
-  if (!device) throw new Error("No device private key on this browser matches the admin account.");
   const passphrase = document.querySelector("#globe-admin-key-grant-passphrase");
   const passphraseValue = passphrase instanceof HTMLInputElement ? passphrase.value : "";
-  if (device.encrypted && !passphraseValue) {
-    const wrap = passphrase?.parentElement;
-    if (wrap instanceof HTMLElement) wrap.hidden = false;
-    throw new Error("This OpenPGP key is encrypted. Enter its passphrase, then try again.");
+  const { signAdminStatement } = await import("./adminDeviceSign");
+  try {
+    return await signAdminStatement(adminFingerprint, message, passphraseValue || undefined);
+  } catch (error) {
+    if (error instanceof Error && /encrypted/.test(error.message)) {
+      const wrap = passphrase?.parentElement;
+      if (wrap instanceof HTMLElement) wrap.hidden = false;
+    }
+    throw error;
   }
-  return {
-    signatureArmored: await pgp.signChallenge(
-      message,
-      device.privateKeyArmored,
-      device.encrypted ? passphraseValue : undefined,
-    ),
-  };
 }
 
 function installPrivilegeFetch(): void {
@@ -223,32 +214,16 @@ export function mountAdminKeyGrant(): void {
         setStatus("The elevation challenge was not recognized.", true);
         return;
       }
-      let body: { challengeId: string; signatureArmored?: string; pqcSignature?: string };
-      if (typeof fingerprint === "string" && /^[a-f0-9]{64}$/i.test(fingerprint)) {
-        const { signStoredPqcMessage } = await import("./mlDsa");
-        body = { challengeId, pqcSignature: await signStoredPqcMessage(fingerprint, challengeMessage) };
-      } else {
-        const pgp = await import("./pgpAuth");
-        const fp = typeof fingerprint === "string" ? fingerprint : "";
-        const device = (await pgp.getDeviceKey(fp)) || (await pgp.getPreferredDeviceKey());
-        if (!device) {
-          setStatus("No device private key on this browser matches the admin account.", true);
-          return;
-        }
-        if (device.encrypted && !passphrase.value) {
-          passphraseField.hidden = false;
-          setStatus("This OpenPGP key is encrypted. Enter its passphrase, then unlock again.", true);
-          return;
-        }
-        body = {
-          challengeId,
-          signatureArmored: await pgp.signChallenge(
-            challengeMessage,
-            device.privateKeyArmored,
-            device.encrypted ? passphrase.value : undefined,
-          ),
-        };
+      const fp = typeof fingerprint === "string" ? fingerprint : "";
+      const { signAdminStatement } = await import("./adminDeviceSign");
+      let signed: { signatureArmored?: string; pqcSignature?: string };
+      try {
+        signed = await signAdminStatement(fp, challengeMessage, passphrase.value || undefined);
+      } catch (error) {
+        if (error instanceof Error && /encrypted/.test(error.message)) passphraseField.hidden = false;
+        throw error;
       }
+      const body = { challengeId, ...signed };
       const elevatedResponse = await postJson("/api/admin/elevate", body);
       const token = elevatedResponse.data.elevationToken;
       if (!elevatedResponse.ok || typeof token !== "string") {

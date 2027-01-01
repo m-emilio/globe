@@ -1,10 +1,13 @@
 import { holdSignIn, releaseSignIn } from "./blueTeamSignals";
+import { emitSiem } from "./siemEmit";
+import { requestNetwork } from "./siemHttp";
 import { rememberNetworkPause } from "./siemHold";
 import { siemPage } from "./siemPage";
 import type { SiemSearch } from "./siemStore";
 import type { SiemEvent } from "./siemEvent";
 import { networkHashOk, holdMinutes } from "./blueTeamModel";
 import { purpleTeamDirectory, type PurpleTeamBindings } from "./purpleTeamDirectory";
+import { buildReplayEvents, parseReplay, replayAccounts } from "./siemReplay";
 
 type SiemEnv = Partial<PurpleTeamBindings> & { BILLING_KV?: KVNamespace; LOG_HASH_PEPPER?: string };
 
@@ -23,6 +26,20 @@ export type SiemResult = {
 
 function unavailable(): SiemResult {
   return { status: 503, body: { error: "siem_unavailable", message: "The SIEM store is not bound." } };
+}
+
+const tailHits = new Map<string, number[]>();
+
+/** True when one network polls live tail faster than the console needs. */
+function tailStorm(network: string, now: number): boolean {
+  const recent = (tailHits.get(network) ?? []).filter((at) => now - at < 10_000);
+  recent.push(now);
+  tailHits.set(network, recent);
+  if (tailHits.size > 200) {
+    const oldest = tailHits.keys().next().value;
+    if (oldest) tailHits.delete(oldest);
+  }
+  return recent.length > 12;
 }
 
 function span(url: URL, now: number): { from: number; to: number } {
@@ -84,6 +101,22 @@ export async function siemRead(request: Request, env: SiemEnv, applySecurityHead
       return { status: 200, body: await stub.histogram(searchFrom(url, now)) };
     }
     if (sub === "/tail") {
+      const network = requestNetwork(request, env);
+      if (tailStorm(network || "unknown", now)) {
+        emitSiem(env, {
+          source: "admin",
+          category: "rate_limit",
+          severity: "high",
+          action: "live_tail_storm",
+          outcome: "fail",
+          status: 429,
+          method: request.method,
+          path: url.pathname,
+          network,
+          detail: { reason: "tail_poll" },
+        });
+        return { status: 429, body: { error: "rate_limited", message: "Live tail paused. The page was polling too quickly." } };
+      }
       const after = Number(url.searchParams.get("after"));
       return { status: 200, body: await stub.tail(Number.isFinite(after) ? after : now) };
     }
@@ -182,6 +215,43 @@ export async function siemMutate(env: SiemEnv, body: unknown): Promise<SiemResul
       if (!Number.isFinite(days)) return { status: 400, body: { error: "invalid_retention", message: "Retention must be 1 to 30 days." } };
       const saved = await stub.setRetentionDays(days);
       return { status: 200, body: { days: saved }, audit: { action: "siem_retention", detail: saved + "d" } };
+    }
+    if (op === "replay_storm") {
+      const parsed = parseReplay(record, env);
+      if (!parsed.ok) return { status: 400, body: { error: "invalid_replay", message: parsed.message } };
+      const events = buildReplayEvents(parsed.plan, env);
+      let stored = 0;
+      for (const event of events) {
+        const written = await stub.ingest(event);
+        if (written.stored) stored += 1;
+      }
+      emitSiem(env, {
+        source: "admin",
+        category: "admin",
+        severity: "low",
+        action: "live_tail_replay",
+        outcome: "ok",
+        status: 200,
+        method: "POST",
+        path: "/api/admin/blue-team/act",
+        detail: {
+          mode: parsed.plan.mode,
+          stored: String(stored),
+          polls: String(parsed.plan.mode === "events" ? 0 : parsed.plan.pollCount),
+        },
+      });
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          mode: parsed.plan.mode,
+          stored,
+          pollCount: parsed.plan.mode === "events" ? 0 : parsed.plan.pollCount,
+          accounts: replayAccounts(parsed.plan, env),
+          networks: parsed.plan.networks,
+        },
+        audit: { action: "siem_replay", detail: parsed.plan.mode + " " + stored },
+      };
     }
   } catch {
     return unavailable();

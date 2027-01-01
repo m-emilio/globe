@@ -1,6 +1,7 @@
 import { marketSignInDestination } from "./marketNavigation";
 import React, { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import { rememberAdminElevation } from "./adminElevation";
+import { signAdminStatement } from "./adminDeviceSign";
 import { type GlobeArc, type GlobeChoroplethRegion, type GlobeHeatZone } from "./CobeGlobe";
 import { SiteTour, markSiteTourSeen, shouldShowSiteTour } from "./SiteTour";
 import { ActivityFeed, createActivityEvent, prependActivityEvent, type ActivityEvent, type ActivityFilter, type GlobeSocketStatus, type LiveFeedAccess } from "./ActivityFeed";
@@ -604,43 +605,14 @@ const isTradePulsePreview = getIsTradePulsePreview();
         );
       }
 
-      let elevateBody: {
-        challengeId: string;
-        signatureArmored?: string;
-        pqcSignature?: string;
+      const elevateBody = {
+        challengeId: chal.challengeId,
+        ...(await signAdminStatement(
+          authUser.fingerprint,
+          chal.message,
+          keyPassphrase || undefined,
+        )),
       };
-      if (/^[a-f0-9]{64}$/i.test(authUser.fingerprint)) {
-        const { signStoredPqcMessage } = await import("./mlDsa");
-        elevateBody = {
-          challengeId: chal.challengeId,
-          pqcSignature: await signStoredPqcMessage(authUser.fingerprint, chal.message),
-        };
-      } else {
-        const dk =
-          (await getDeviceKey(authUser.fingerprint)) ||
-          (await getPreferredDeviceKey());
-        if (!dk) {
-          throw new Error(
-            "No device private key on this browser for your admin fingerprint. Import the key onto this device first.",
-          );
-        }
-        if (
-          dk.fingerprint.replace(/[\s:]/g, "").toLowerCase() !==
-          authUser.fingerprint.replace(/[\s:]/g, "").toLowerCase()
-        ) {
-          throw new Error(
-            "Device key fingerprint does not match the signed-in admin account.",
-          );
-        }
-        elevateBody = {
-          challengeId: chal.challengeId,
-          signatureArmored: await signChallenge(
-            chal.message,
-            dk.privateKeyArmored,
-            dk.encrypted ? keyPassphrase || undefined : undefined,
-          ),
-        };
-      }
 
       const elevRes = await authFetch("/api/admin/elevate", {
         method: "POST",
@@ -778,22 +750,9 @@ const isTradePulsePreview = getIsTradePulsePreview();
       throw new Error("Unlimited keys follow a fingerprint. Use this account, or look the key up again.");
     }
     const message = `globe-unlimited-keys:v1|${action}|${target}|${adminFp}`;
-    if (/^[a-f0-9]{64}$/.test(adminFp)) {
-      const { signStoredPqcMessage } = await import("./mlDsa");
-      return { fingerprint: target, pqcSignature: await signStoredPqcMessage(adminFp, message) };
-    }
-    const device =
-      (await getDeviceKey(adminFp)) || (await getPreferredDeviceKey());
-    if (!device) {
-      throw new Error("No device private key on this browser matches this admin key.");
-    }
     return {
       fingerprint: target,
-      signatureArmored: await signChallenge(
-        message,
-        device.privateKeyArmored,
-        device.encrypted ? keyPassphrase || undefined : undefined,
-      ),
+      ...(await signAdminStatement(adminFp, message, keyPassphrase || undefined)),
     };
   };
 

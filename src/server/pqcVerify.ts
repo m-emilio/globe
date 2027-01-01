@@ -17,6 +17,13 @@ import {
   slh_dsa_shake_256f,
   slh_dsa_shake_256s,
 } from "@noble/post-quantum/slh-dsa.js";
+import {
+  HASH_SIG_SUITES,
+  hashSigVerify,
+  isHashSigSuite,
+  type HashSigSuiteId,
+} from "./hashSig";
+export type { HashSigSuiteId };
 
 export const PQC_LOGIN_PROTOCOL = "globe-pqc-login:v1";
 export const PQC_LOGIN_CONTEXT_LABEL = "globe-pqc-login:v1";
@@ -24,6 +31,8 @@ export const PQC_REGISTER_PROTOCOL = "globe-pqc-register:v1";
 export const PQC_REGISTER_CONTEXT_LABEL = "globe-pqc-register:v1";
 export const PQC_PUBLIC_PREFIX = "globe-ml-dsa:v1:";
 export const SLH_PUBLIC_PREFIX = "globe-slh-dsa:v1:";
+export const LMS_PUBLIC_PREFIX = "globe-lms:v1:";
+export const XMSS_PUBLIC_PREFIX = "globe-xmss:v1:";
 
 export const ML_DSA_SUITES = {
   "ml-dsa44": {
@@ -67,9 +76,10 @@ export const SLH_DSA_SUITES = {
 } as const;
 
 export type SlhDsaSuiteId = keyof typeof SLH_DSA_SUITES;
-export type PqcSigSuiteId = MlDsaSuiteId | SlhDsaSuiteId;
+export type PqcSigSuiteId = MlDsaSuiteId | SlhDsaSuiteId | HashSigSuiteId;
 
-export const PQC_SIG_SUITES = { ...ML_DSA_SUITES, ...SLH_DSA_SUITES };
+export const PQC_SIG_SUITES = { ...ML_DSA_SUITES, ...SLH_DSA_SUITES, ...HASH_SIG_SUITES };
+export { HASH_SIG_SUITES, isHashSigSuite };
 
 const SIGNERS = {
   "ml-dsa44": ml_dsa44,
@@ -104,7 +114,7 @@ export function isSlhDsaSuite(value: string): value is SlhDsaSuiteId {
 }
 
 export function isPqcSigSuite(value: string): value is PqcSigSuiteId {
-  return isMlDsaSuite(value) || isSlhDsaSuite(value);
+  return isMlDsaSuite(value) || isSlhDsaSuite(value) || isHashSigSuite(value);
 }
 
 export function pqcLoginContext(): Uint8Array {
@@ -120,8 +130,9 @@ export function assertMlDsaLengths(suite: MlDsaSuiteId): void {
 }
 
 export function assertPqcSigLengths(suite: PqcSigSuiteId): void {
+  if (isHashSigSuite(suite)) return;
   const expected = PQC_SIG_SUITES[suite];
-  const lens = SIGNERS[suite].lengths;
+  const lens = SIGNERS[suite as MlDsaSuiteId | SlhDsaSuiteId].lengths;
   if (
     lens.publicKey !== expected.publicKey ||
     lens.secretKey !== expected.secretKey ||
@@ -245,7 +256,13 @@ export function rejectPrivateSizedKey(bytes: Uint8Array): void {
 }
 
 export function encodeStoredPublicKey(suite: PqcSigSuiteId, publicKeyB64: string): string {
-  const prefix = isMlDsaSuite(suite) ? PQC_PUBLIC_PREFIX : SLH_PUBLIC_PREFIX;
+  const prefix = isMlDsaSuite(suite)
+    ? PQC_PUBLIC_PREFIX
+    : isSlhDsaSuite(suite)
+      ? SLH_PUBLIC_PREFIX
+      : suite.startsWith("xmss")
+        ? XMSS_PUBLIC_PREFIX
+        : LMS_PUBLIC_PREFIX;
   return `${prefix}${suite}:${publicKeyB64}`;
 }
 
@@ -256,7 +273,11 @@ export function decodeStoredPublicKey(
     ? PQC_PUBLIC_PREFIX
     : stored.startsWith(SLH_PUBLIC_PREFIX)
       ? SLH_PUBLIC_PREFIX
-      : "";
+      : stored.startsWith(LMS_PUBLIC_PREFIX)
+        ? LMS_PUBLIC_PREFIX
+        : stored.startsWith(XMSS_PUBLIC_PREFIX)
+          ? XMSS_PUBLIC_PREFIX
+          : "";
   if (!prefix) return null;
   const rest = stored.slice(prefix.length);
   const splitAt = rest.indexOf(":");
@@ -266,6 +287,8 @@ export function decodeStoredPublicKey(
   if (!isPqcSigSuite(suite)) return null;
   if (prefix === PQC_PUBLIC_PREFIX && !isMlDsaSuite(suite)) return null;
   if (prefix === SLH_PUBLIC_PREFIX && !isSlhDsaSuite(suite)) return null;
+  if (prefix === LMS_PUBLIC_PREFIX && !suite.startsWith("lms-")) return null;
+  if (prefix === XMSS_PUBLIC_PREFIX && !suite.startsWith("xmss-")) return null;
   try {
     assertPqcSigLengths(suite);
     const publicKey = b64ToFixedBytes(b64, PQC_SIG_SUITES[suite].publicKey);
@@ -291,7 +314,13 @@ export function verifyPqcSignature(
   if (SECRET_LENGTHS.has(signature.length) || SECRET_LENGTHS.has(publicKey.length)) {
     return false;
   }
-  return SIGNERS[suite].verify(signature, new TextEncoder().encode(message), publicKey, {
-    context,
-  });
+  if (isHashSigSuite(suite)) {
+    return hashSigVerify(suite, signature, new TextEncoder().encode(message), publicKey, context);
+  }
+  return SIGNERS[suite as MlDsaSuiteId | SlhDsaSuiteId].verify(
+    signature,
+    new TextEncoder().encode(message),
+    publicKey,
+    { context },
+  );
 }

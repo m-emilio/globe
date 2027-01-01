@@ -48,6 +48,10 @@ export function siemPage(applySecurityHeaders: (headers: Headers) => void): Resp
   .sev-high,.sev-critical{color:var(--high)}.sev-medium{color:var(--med)}.sev-low{color:var(--low)}.sev-info{color:var(--muted)}
   .banner{border:1px solid #8a6a20;background:#2a220c;color:#ffe3a3;padding:.4rem .6rem;border-radius:.35rem;margin-bottom:.6rem}
   .status{min-height:1.2rem;color:var(--muted)}
+  .replay{border:1px solid var(--line);border-radius:.4rem;padding:.55rem .7rem;margin:.2rem 0 .7rem;background:var(--panel)}
+  .replay label{display:flex;flex-direction:column;gap:.15rem;min-width:9rem;flex:1}
+  .replay input,.replay select{padding:.3rem .4rem}
+  .switch{display:flex;align-items:center;gap:.35rem}
   ul{margin:.2rem 0;padding-left:1.1rem}
   .split{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(16rem,.8fr);gap:.7rem}
   @media(max-width:800px){.split{grid-template-columns:1fr}}
@@ -64,6 +68,6 @@ export function siemPage(applySecurityHeaders: (headers: Headers) => void): Resp
 </header>
 <main id="siem-root"></main>
 <p id="siem-status" class="status" role="status"></p>
-<script src="/blue-team.js?v=2"></script>
+<script src="/blue-team.js?v=5"></script>
 </body></html>`, { status: 200, headers });
 }

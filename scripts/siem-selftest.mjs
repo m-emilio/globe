@@ -90,6 +90,74 @@ try {
   assert.deepEqual(rules.rulesForEvent({ category: "auth", outcome: "fail", action: "login", status: 401 }).slice(0, 2), ["brute_force", "credential_stuffing"]);
   assert.equal(rules.SIEM_RULES.length >= 9, true);
 
+  const httpFile = join(dir, "http.mjs");
+  await build({
+    entryPoints: ["src/server/siemHttp.ts"],
+    bundle: true,
+    format: "esm",
+    platform: "node",
+    outfile: httpFile,
+    logLevel: "silent",
+  });
+  const http = await import(pathToFileURL(httpFile).href);
+  const tailRead = new Request("https://globe.example/api/admin/blue-team/tail?after=1");
+  assert.equal(http.skipSiemAccessLog(tailRead, 200), true);
+  assert.equal(http.skipSiemAccessLog(tailRead, 401), false);
+  assert.equal(http.skipSiemAccessLog(new Request("https://globe.example/api/admin/blue-team/export"), 200), false);
+  assert.equal(http.skipSiemAccessLog(new Request("https://globe.example/api/auth/me"), 200), false);
+
+  const replayFile = join(dir, "replay.mjs");
+  await build({
+    entryPoints: ["src/server/siemReplay.ts"],
+    bundle: true,
+    format: "esm",
+    platform: "node",
+    outfile: replayFile,
+    logLevel: "silent",
+  });
+  const replay = await import(pathToFileURL(replayFile).href);
+  const pepper = "11".repeat(32);
+  const fpA = "aa".repeat(32);
+  const fpB = "bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb";
+  const missingPepper = replay.parseReplay({ fingerprints: fpA }, {});
+  assert.equal(missingPepper.ok, false);
+  const badNet = replay.parseReplay({ networks: "203.0.113.9" }, { LOG_HASH_PEPPER: pepper });
+  assert.equal(badNet.ok, false);
+  const replayed = replay.parseReplay({
+    mode: "both",
+    fingerprints: fpA + "," + fpB,
+    networks: "cc".repeat(32) + " " + "dd".repeat(32),
+    paths: "/api/admin/blue-team/tail,/api/auth/login",
+    categories: "http,auth",
+    actions: "get,login",
+    statuses: "200,401",
+    countries: "us,de",
+    methods: "GET,POST",
+    count: 4,
+    intervalMs: 10,
+    pollCount: 16,
+  }, { LOG_HASH_PEPPER: pepper });
+  assert.equal(replayed.ok, true);
+  assert.equal(replayed.plan.fingerprints.length, 2);
+  assert.equal(replayed.plan.count, 4);
+  const built = replay.buildReplayEvents(replayed.plan, { LOG_HASH_PEPPER: pepper }, 1_700_000_000_000);
+  assert.equal(built.length, 4);
+  assert.equal(built[0].detail.replay, "1");
+  assert.equal(built[0].detail.fp, "aaaaaaaaaaaa");
+  assert.equal(built[1].detail.fp, "bbbbbbbbbbbb");
+  assert.notEqual(built[0].account, built[1].account);
+  assert.equal(built[0].account.length, 64);
+  assert.equal(built[0].network, "cc".repeat(32));
+  assert.equal(built[1].path, "/api/auth/login");
+  assert.equal(built[1].status, 401);
+  assert.equal(built[1].country, "DE");
+  assert.equal(JSON.stringify(built).includes(fpA), false);
+  const capped = replay.parseReplay({ count: 99, pollCount: 99 }, { LOG_HASH_PEPPER: pepper });
+  assert.equal(capped.plan.count, 24);
+  assert.equal(capped.plan.pollCount, 20);
+  const pollOnly = replay.parseReplay({ mode: "poll", count: 8 }, { LOG_HASH_PEPPER: pepper });
+  assert.equal(replay.buildReplayEvents(pollOnly.plan, { LOG_HASH_PEPPER: pepper }).length, 0);
+
   console.log("siem self-test ok");
 } finally {
   rmSync(dir, { recursive: true, force: true });

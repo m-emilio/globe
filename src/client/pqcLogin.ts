@@ -5,10 +5,12 @@
 import {
   ML_DSA_SUITES,
   SLH_DSA_SUITES,
+  HASH_SIG_SUITES,
   isPqcSigSuite,
   type MlDsaSuiteId,
   type PqcSigSuiteId,
   type SlhDsaSuiteId,
+  type HashSigSuiteId,
 } from "../server/pqcVerify";
 import {
   createMlDsaDeviceKey,
@@ -20,7 +22,14 @@ import {
 } from "./mlDsa";
 import { downloadLocalPrivateFile } from "./privateKeyFile";
 
-const ML_ORDER: MlDsaSuiteId[] = ["ml-dsa65", "ml-dsa87", "ml-dsa44"];
+const ML_ORDER: MlDsaSuiteId[] = ["ml-dsa87", "ml-dsa65", "ml-dsa44"];
+const HASH_ORDER: HashSigSuiteId[] = [
+  "lms-sha256-192-h5",
+  "lms-sha256-192-h10",
+  "lms-sha256-h5",
+  "lms-sha256-h10",
+  "xmss-sha2-10-256",
+];
 const SLH_SHA2: SlhDsaSuiteId[] = [
   "slh-dsa-sha2-128s",
   "slh-dsa-sha2-128f",
@@ -76,6 +85,7 @@ async function postJson(
 
 function suiteLabelFor(suite: PqcSigSuiteId): string {
   if (suite in ML_DSA_SUITES) return ML_DSA_SUITES[suite as MlDsaSuiteId].label;
+  if (suite in HASH_SIG_SUITES) return HASH_SIG_SUITES[suite as HashSigSuiteId].label;
   return SLH_DSA_SUITES[suite as SlhDsaSuiteId].label;
 }
 
@@ -101,8 +111,8 @@ function patchSessionLabel(): void {
     if (!(status instanceof HTMLElement)) continue;
     const text = status.textContent || "";
     if (!text.includes("PGP session")) continue;
-    const replacement = text.includes("ML-DSA-") || text.includes("SLH-DSA-")
-      ? "ML-DSA session"
+    const replacement = text.includes("ML-DSA-") || text.includes("SLH-DSA-") || text.includes("LMS ") || text.includes("XMSS ")
+      ? "Post-quantum session"
       : text.includes("ECDHE-") || text.includes("KEM-")
         ? "Key lab session"
         : "";
@@ -148,7 +158,11 @@ export function mountPqcLogin(): void {
     group.label = label;
     for (let i = 0; i < ids.length; i++) {
       const id = ids[i]!;
-      const row = id in ML_DSA_SUITES ? ML_DSA_SUITES[id as MlDsaSuiteId] : SLH_DSA_SUITES[id as SlhDsaSuiteId];
+      const row = id in ML_DSA_SUITES
+      ? ML_DSA_SUITES[id as MlDsaSuiteId]
+      : id in HASH_SIG_SUITES
+        ? HASH_SIG_SUITES[id as HashSigSuiteId]
+        : SLH_DSA_SUITES[id as SlhDsaSuiteId];
       const option = el("option", row.label);
       option.value = id;
       group.append(option);
@@ -156,6 +170,7 @@ export function mountPqcLogin(): void {
     suiteSelect.append(group);
   };
   addGroup("ML-DSA", ML_ORDER);
+  addGroup("LMS and XMSS", HASH_ORDER);
   addGroup("SLH-DSA SHA2", SLH_SHA2);
   addGroup("SLH-DSA SHAKE", SLH_SHAKE);
   suiteLabel.append(suiteSelect);

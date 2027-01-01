@@ -1866,6 +1866,8 @@ export async function loginUser(
   if (
     user.publicKeyArmored.startsWith("globe-ml-dsa:v1:") ||
     user.publicKeyArmored.startsWith("globe-slh-dsa:v1:") ||
+    user.publicKeyArmored.startsWith("globe-lms:v1:") ||
+    user.publicKeyArmored.startsWith("globe-xmss:v1:") ||
     user.publicKeyArmored.startsWith("globe-ecdhe:v1:") ||
     user.publicKeyArmored.startsWith("globe-kem:v1:")
   ) {
