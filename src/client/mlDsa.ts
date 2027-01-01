@@ -476,7 +476,7 @@ function allowedAdminSignature(message: string): boolean {
   );
 }
 
-/** Sign an admin elevation or unlimited-key statement with the post-quantum key on this device. */
+/** Sign an admin elevation or unlimited-key statement with the post-quantum key on this device. OpenPGP keys, including 64-hex v6 fingerprints, use signAdminStatement instead. */
 export async function signStoredPqcMessage(fingerprint: string, message: string): Promise<string> {
   const fp = fingerprint.replace(/[\s:]/g, "").toLowerCase();
   if (!/^[a-f0-9]{64}$/.test(fp)) throw new Error("This account does not use a post-quantum device key.");

@@ -1,6 +1,7 @@
 // Disposable keys only. Extraction and registration preparation must work offline.
 import assert from "node:assert/strict";
 import { build } from "esbuild";
+import * as openpgp from "openpgp";
 import { armor, decryptKey, enums, readKey, readPrivateKey } from "openpgp";
 
 const result = await build({
@@ -14,7 +15,7 @@ const originalFetch = globalThis.fetch;
 let requests = 0;
 globalThis.fetch = async () => { requests++; throw new Error("Unexpected network call"); };
 try {
-  for (const profile of ["curve25519", "rsa2048"]) {
+  for (const profile of ["curve25519", "rsa2048", "ecc_p521"]) {
     const encrypted = profile === "rsa2048";
     const pair = await generateKeypair({ profile, passphrase: encrypted ? "disposable-test-only" : undefined });
     const secret = await readPrivateKey({ armoredKey: pair.privateKeyArmored });
@@ -26,6 +27,7 @@ try {
       assert.equal(unlocked.getFingerprint(), identity.fingerprint);
     }
     assert.equal(identity.fingerprint, pair.fingerprint);
+    if (profile === "ecc_p521") assert.match(identity.fingerprint, /^[a-f0-9]{40}$/);
     assert.deepEqual(Object.keys(identity).sort(), ["fingerprint", "publicKeyArmored"]);
     const pub = await readKey({ armoredKey: identity.publicKeyArmored });
     assert.equal(pub.isPrivate(), false);
@@ -45,6 +47,16 @@ try {
       pair.publicKeyArmored + pair.privateKeyArmored, pair.publicKeyArmored + pair.publicKeyArmored,
     ]) await assert.rejects(publicKeyForRegistration(bad));
   }
+  const v6 = await openpgp.generateKey({
+    type: "ecc",
+    curve: "nistP521",
+    userIDs: [{ name: "v6-p521" }],
+    format: "armored",
+    config: { v6Keys: true },
+  });
+  const v6Identity = await publicFromPrivateKey(v6.privateKey);
+  assert.match(v6Identity.public.fingerprint, /^[a-f0-9]{64}$/);
+  assert.equal(await publicKeyForRegistration(v6Identity.public.publicKeyArmored), v6Identity.public.publicKeyArmored);
   assert.equal(requests, 0);
   console.log("OpenPGP key pair, public extraction and registration checks passed.");
 } finally {
