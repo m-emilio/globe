@@ -253,10 +253,21 @@ async function signWithStoredKey(
   );
   const wrapped = await wrapSecret(signed.secretKey);
   const next: StoredKey = { ...row, wrappedSecretB64: wrapped.wrappedSecretB64, wrapIvB64: wrapped.wrapIvB64 };
-  await withDb("readwrite", KEY_STORE, async (store) => {
+  // Advance the one-time index only if this is still the stored key state.
+  // A second tab that signed the same index must not publish that signature.
+  const claimed = await withDb("readwrite", KEY_STORE, async (store) => {
+    const current = await idbReq(store.get(row.fingerprint) as IDBRequest<StoredKey | undefined>);
+    if (!current || current.wrappedSecretB64 !== row.wrappedSecretB64 || current.wrapIvB64 !== row.wrapIvB64) {
+      return false;
+    }
     await idbReq(store.put(next));
+    return true;
   });
   signed.secretKey.fill(0);
+  if (!claimed) {
+    signed.signature.fill(0);
+    throw new Error("This hash-based key was used by another sign-in. Try again.");
+  }
   return signed.signature;
 }
 
