@@ -1,5 +1,13 @@
 (function () {
-  var state = { view: "overview", q: "", range: "1h", cursor: null, tail: false, timer: 0, lastTs: 0, tailBusy: false, liveEvents: [] };
+  var state = {
+    view: "overview", q: "", range: "1h", cursor: null, tail: false, timer: 0, lastTs: 0, tailBusy: false, liveEvents: [],
+    replay: false,
+    replayForm: {
+      mode: "both", fingerprints: "", accounts: "", networks: "", paths: "/api/admin/blue-team/tail",
+      categories: "http", actions: "get", statuses: "200", countries: "", methods: "GET",
+      count: "16", intervalMs: "40", pollCount: "16"
+    }
+  };
   var root = document.getElementById("siem-root");
   var status = document.getElementById("siem-status");
   var storageKey = "globe-admin-elevation";
@@ -20,7 +28,11 @@
     });
   }
 
-  function setStatus(text) { if (status) status.textContent = text; }
+  function setStatus(text) {
+    if (status) status.textContent = text;
+    var replayStatus = document.getElementById("siem-replay-status");
+    if (replayStatus) replayStatus.textContent = text;
+  }
 
   function rangeBounds() {
     var now = Date.now();
@@ -106,9 +118,91 @@
       '<input type="search" name="q" value="' + esc(state.q) + '" placeholder="category:auth outcome:fail country:RU" aria-label="Search">' +
       '<button type="submit">Search</button>' +
       '<button type="button" data-tail="' + (state.tail ? "pause" : "start") + '">' + (state.tail ? "Pause tail" : "Live tail") + "</button>" +
+      '<button type="button" class="switch" data-replay="toggle" aria-pressed="' + (state.replay ? "true" : "false") + '">' +
+      (state.replay ? "Replay storm on" : "Replay storm") + "</button>" +
       '<a href="/api/admin/blue-team/export?' + queryString({ format: "csv" }) + '">CSV</a>' +
       '<a href="/api/admin/blue-team/export?' + queryString({ format: "json" }) + '">JSON</a>' +
       "</form>";
+  }
+
+  function field(name, label, value, extra) {
+    return '<label>' + esc(label) + '<input name="' + name + '" value="' + esc(value) + '"' + (extra || "") + "></label>";
+  }
+
+  function replayPanel() {
+    if (!state.replay) return "";
+    var form = state.replayForm;
+    return '<form class="replay" id="siem-replay">' +
+      "<p class=\"muted\">Writes a short burst of SIEM events, then can poll live tail until the storm limiter returns 429. Unlock privileges in Admin first.</p>" +
+      '<div class="bar">' +
+      '<label>Mode<select name="mode">' +
+      [["both", "Events and poll"], ["events", "Events only"], ["poll", "Poll only"]].map(function (item) {
+        return '<option value="' + item[0] + '"' + (form.mode === item[0] ? " selected" : "") + ">" + item[1] + "</option>";
+      }).join("") + "</select></label>" +
+      field("fingerprints", "Key fingerprints", form.fingerprints, ' placeholder="64 hex, comma separated" maxlength="600"') +
+      field("accounts", "Account hashes", form.accounts, ' placeholder="64 hex, if already hashed" maxlength="600"') +
+      field("networks", "Network hashes", form.networks, ' placeholder="64 hex" maxlength="600"') +
+      field("paths", "Paths", form.paths, ' maxlength="400"') +
+      field("categories", "Categories", form.categories, ' maxlength="80"') +
+      field("actions", "Actions", form.actions, ' maxlength="200"') +
+      field("statuses", "Statuses", form.statuses, ' maxlength="40"') +
+      field("countries", "Countries", form.countries, ' placeholder="US,DE" maxlength="40"') +
+      field("methods", "Methods", form.methods, ' maxlength="40"') +
+      field("count", "Event count", form.count, ' type="number" min="1" max="24"') +
+      field("intervalMs", "Interval ms", form.intervalMs, ' type="number" min="0" max="250"') +
+      field("pollCount", "Poll count", form.pollCount, ' type="number" min="1" max="20"') +
+      '<button type="submit">Run replay</button>' +
+      '</div><p class="muted" id="siem-replay-status" role="status"></p></form>';
+  }
+
+  function readReplayForm(form) {
+    var data = new FormData(form);
+    Object.keys(state.replayForm).forEach(function (key) {
+      state.replayForm[key] = String(data.get(key) || "");
+    });
+    return {
+      op: "replay_storm",
+      mode: state.replayForm.mode || "both",
+      fingerprints: state.replayForm.fingerprints,
+      accounts: state.replayForm.accounts,
+      networks: state.replayForm.networks,
+      paths: state.replayForm.paths,
+      categories: state.replayForm.categories,
+      actions: state.replayForm.actions,
+      statuses: state.replayForm.statuses,
+      countries: state.replayForm.countries,
+      methods: state.replayForm.methods,
+      count: Number(state.replayForm.count),
+      intervalMs: Number(state.replayForm.intervalMs),
+      pollCount: Number(state.replayForm.pollCount)
+    };
+  }
+
+  function startTail() {
+    state.tail = true;
+    clearInterval(state.timer);
+    state.lastTs = Date.now() - 5000;
+    state.timer = setInterval(tailOnce, 2000);
+    var button = root.querySelector("[data-tail]");
+    if (button) {
+      button.setAttribute("data-tail", "pause");
+      button.textContent = "Pause tail";
+    }
+  }
+
+  function pollStorm(count) {
+    var left = Math.max(0, Math.min(20, count || 0));
+    var sawStorm = false;
+    function next() {
+      if (!left) return Promise.resolve(sawStorm);
+      left -= 1;
+      return fetch("/api/admin/blue-team/tail?after=" + Date.now(), { credentials: "same-origin", headers: { accept: "application/json" } })
+        .then(function (response) {
+          if (response.status === 429) sawStorm = true;
+          return next();
+        });
+    }
+    return next();
   }
 
   function renderOverview(data) {
@@ -147,7 +241,7 @@
   function renderExplore(search, hist) {
     state.liveEvents = (search.events || []).slice(0, 100);
     var next = search.next ? '<button type="button" data-cursor="' + esc(search.next) + '">Older</button>' : "";
-    root.innerHTML = banner(search) + toolbar() + bars(hist.buckets) + renderEvents(state.liveEvents) + next;
+    root.innerHTML = banner(search) + toolbar() + replayPanel() + bars(hist.buckets) + renderEvents(state.liveEvents) + next;
   }
 
   function renderAlerts(data) {
@@ -225,9 +319,22 @@
     else if (view === "cases") task = api("/api/admin/blue-team/cases").then(renderCases);
     else task = api("/api/admin/blue-team/rules").then(renderRules);
     task.then(function () { setStatus(""); }).catch(function (error) {
-      root.innerHTML = "<p>" + esc(error.message || "The SIEM could not be loaded.") + "</p>";
+      var message = error.message || "The SIEM could not be loaded.";
+      if (/too many|429/i.test(message) && root.childNodes.length) {
+        setStatus(message);
+        return;
+      }
+      root.innerHTML = "<p>" + esc(message) + "</p>";
       setStatus("");
     });
+  }
+
+  function refreshExplore() {
+    var bounds = queryString();
+    return Promise.all([
+      api("/api/admin/blue-team/search?" + bounds),
+      api("/api/admin/blue-team/histogram?" + bounds),
+    ]).then(function (pair) { renderExplore(pair[0], pair[1]); });
   }
 
   function tailOnce() {
@@ -256,7 +363,7 @@
   }
 
   document.addEventListener("click", function (event) {
-    var node = event.target.closest ? event.target.closest("[data-view],[data-event],[data-alert],[data-tail],[data-cursor],[data-case],[data-hold],[data-pivot],[data-rule],[data-case-open]") : null;
+    var node = event.target.closest ? event.target.closest("[data-view],[data-event],[data-alert],[data-tail],[data-replay],[data-cursor],[data-case],[data-hold],[data-pivot],[data-rule],[data-case-open]") : null;
     if (!node) return;
     if (node.hasAttribute("data-view") && node.tagName === "BUTTON") {
       if (node.getAttribute("data-view") !== "explore") {
@@ -275,20 +382,31 @@
       api("/api/admin/blue-team/alerts?id=" + encodeURIComponent(node.getAttribute("data-alert"))).then(renderAlerts).catch(function (error) { setStatus(error.message); });
       return;
     }
+    if (node.hasAttribute("data-replay")) {
+      var openForm = root.querySelector("#siem-replay");
+      if (openForm) readReplayForm(openForm);
+      state.replay = !state.replay;
+      if (state.view !== "explore") show("explore");
+      else {
+        var replayButton = root.querySelector("[data-replay]");
+        if (replayButton) {
+          replayButton.setAttribute("aria-pressed", state.replay ? "true" : "false");
+          replayButton.textContent = state.replay ? "Replay storm on" : "Replay storm";
+        }
+        var existing = root.querySelector("#siem-replay");
+        if (state.replay && !existing) {
+          var bar = root.querySelector("#siem-query");
+          if (bar) bar.insertAdjacentHTML("afterend", replayPanel());
+        } else if (!state.replay && existing) existing.remove();
+      }
+      return;
+    }
     if (node.hasAttribute("data-tail")) {
       state.tail = node.getAttribute("data-tail") === "start";
       clearInterval(state.timer);
       if (state.tail) {
-        state.lastTs = Date.now();
-        state.timer = setInterval(tailOnce, 2000);
+        startTail();
         if (state.view !== "explore") show("explore");
-        else {
-          var button = root.querySelector("[data-tail]");
-          if (button) {
-            button.setAttribute("data-tail", "pause");
-            button.textContent = "Pause tail";
-          }
-        }
       } else {
         var pause = root.querySelector("[data-tail]");
         if (pause) {
@@ -336,6 +454,32 @@
     var form = event.target;
     if (!(form instanceof HTMLFormElement)) return;
     event.preventDefault();
+    if (form.id === "siem-replay") {
+      var payload = readReplayForm(form);
+      setStatus("Running replay…");
+      act(payload).then(function (data) {
+        var polls = data.pollCount || 0;
+        var summary = "Replay stored " + data.stored + " events" + (data.accounts && data.accounts.length ? " for " + data.accounts.length + " account hashes" : "");
+        var refresh = state.view === "explore" ? refreshExplore() : Promise.resolve();
+        return refresh.then(function () {
+          if (!polls) {
+            setStatus(summary + ".");
+            return;
+          }
+          return pollStorm(polls).then(function (storm) {
+            var done = summary + (storm ? ". Live tail storm recorded." : ".");
+            if (state.view !== "explore") {
+              setStatus(done);
+              return;
+            }
+            return refreshExplore().then(function () { setStatus(done); }, function () { setStatus(done); });
+          });
+        });
+      }).catch(function (error) {
+        if (error.message !== "elevation") setStatus(error.message);
+      });
+      return;
+    }
     if (form.id === "siem-query") {
       state.q = new FormData(form).get("q") || "";
       state.range = new FormData(form).get("range") || "1h";

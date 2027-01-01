@@ -7,6 +7,7 @@ import type { SiemSearch } from "./siemStore";
 import type { SiemEvent } from "./siemEvent";
 import { networkHashOk, holdMinutes } from "./blueTeamModel";
 import { purpleTeamDirectory, type PurpleTeamBindings } from "./purpleTeamDirectory";
+import { buildReplayEvents, parseReplay, replayAccounts } from "./siemReplay";
 
 type SiemEnv = Partial<PurpleTeamBindings> & { BILLING_KV?: KVNamespace; LOG_HASH_PEPPER?: string };
 
@@ -214,6 +215,43 @@ export async function siemMutate(env: SiemEnv, body: unknown): Promise<SiemResul
       if (!Number.isFinite(days)) return { status: 400, body: { error: "invalid_retention", message: "Retention must be 1 to 30 days." } };
       const saved = await stub.setRetentionDays(days);
       return { status: 200, body: { days: saved }, audit: { action: "siem_retention", detail: saved + "d" } };
+    }
+    if (op === "replay_storm") {
+      const parsed = parseReplay(record, env);
+      if (!parsed.ok) return { status: 400, body: { error: "invalid_replay", message: parsed.message } };
+      const events = buildReplayEvents(parsed.plan, env);
+      let stored = 0;
+      for (const event of events) {
+        const written = await stub.ingest(event);
+        if (written.stored) stored += 1;
+      }
+      emitSiem(env, {
+        source: "admin",
+        category: "admin",
+        severity: "low",
+        action: "live_tail_replay",
+        outcome: "ok",
+        status: 200,
+        method: "POST",
+        path: "/api/admin/blue-team/act",
+        detail: {
+          mode: parsed.plan.mode,
+          stored: String(stored),
+          polls: String(parsed.plan.mode === "events" ? 0 : parsed.plan.pollCount),
+        },
+      });
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          mode: parsed.plan.mode,
+          stored,
+          pollCount: parsed.plan.mode === "events" ? 0 : parsed.plan.pollCount,
+          accounts: replayAccounts(parsed.plan, env),
+          networks: parsed.plan.networks,
+        },
+        audit: { action: "siem_replay", detail: parsed.plan.mode + " " + stored },
+      };
     }
   } catch {
     return unavailable();

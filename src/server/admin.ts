@@ -3375,7 +3375,7 @@ export async function adminRemoveAdmin(
 
 /**
  * Blue Team SIEM. GET is the console and its queries.
- * POST /api/admin/blue-team/act changes alerts, cases, rules, retention, or a sign-in pause.
+ * POST /api/admin/blue-team/act changes alerts, cases, rules, retention, a sign-in pause, or a bounded live-tail replay.
  */
 export async function adminBlueTeam(
   request: Request,
@@ -3405,7 +3405,7 @@ export async function adminBlueTeam(
     }
     let body: unknown;
     try {
-      body = await readJsonBody(request, 2048);
+      body = await readJsonBody(request, 4096);
     } catch (error) {
       return error instanceof BodyLimitError
         ? bodyTooLargeResponse(applySecurityHeaders)
