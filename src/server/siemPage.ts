@@ -64,6 +64,6 @@ export function siemPage(applySecurityHeaders: (headers: Headers) => void): Resp
 </header>
 <main id="siem-root"></main>
 <p id="siem-status" class="status" role="status"></p>
-<script src="/blue-team.js?v=2"></script>
+<script src="/blue-team.js?v=3"></script>
 </body></html>`, { status: 200, headers });
 }

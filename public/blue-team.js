@@ -1,5 +1,5 @@
 (function () {
-  var state = { view: "overview", q: "", range: "1h", cursor: null, tail: false, timer: 0, lastTs: 0 };
+  var state = { view: "overview", q: "", range: "1h", cursor: null, tail: false, timer: 0, lastTs: 0, tailBusy: false, liveEvents: [] };
   var root = document.getElementById("siem-root");
   var status = document.getElementById("siem-status");
   var storageKey = "globe-admin-elevation";
@@ -145,8 +145,9 @@
   }
 
   function renderExplore(search, hist) {
+    state.liveEvents = (search.events || []).slice(0, 100);
     var next = search.next ? '<button type="button" data-cursor="' + esc(search.next) + '">Older</button>' : "";
-    root.innerHTML = banner(search) + toolbar() + bars(hist.buckets) + renderEvents(search.events) + next;
+    root.innerHTML = banner(search) + toolbar() + bars(hist.buckets) + renderEvents(state.liveEvents) + next;
   }
 
   function renderAlerts(data) {
@@ -230,18 +231,38 @@
   }
 
   function tailOnce() {
+    if (!state.tail || state.tailBusy || state.view !== "explore") return;
+    state.tailBusy = true;
     api("/api/admin/blue-team/tail?after=" + state.lastTs).then(function (data) {
       var events = data.events || [];
-      if (!events.length) return;
-      state.lastTs = events[events.length - 1].ts;
-      if (state.view === "explore") show("explore");
-    }).catch(function () { /* tail resumes on the next tick */ });
+      if (!events.length || !state.tail || state.view !== "explore") return;
+      state.lastTs = events[events.length - 1].ts || state.lastTs;
+      var seen = {};
+      state.liveEvents.forEach(function (event) { seen[event.id] = true; });
+      var fresh = events.filter(function (event) { return event && event.id && !seen[event.id]; });
+      if (!fresh.length) return;
+      state.liveEvents = fresh.reverse().concat(state.liveEvents).slice(0, 100);
+      var table = root.querySelector("table");
+      var wrap = table && table.parentElement;
+      if (wrap) wrap.outerHTML = renderEvents(state.liveEvents);
+      else root.insertAdjacentHTML("beforeend", renderEvents(state.liveEvents));
+    }).catch(function (error) {
+      if (error && /too quickly|429/.test(error.message || "")) {
+        state.tail = false;
+        clearInterval(state.timer);
+        setStatus(error.message);
+      }
+    }).then(function () { state.tailBusy = false; });
   }
 
   document.addEventListener("click", function (event) {
     var node = event.target.closest ? event.target.closest("[data-view],[data-event],[data-alert],[data-tail],[data-cursor],[data-case],[data-hold],[data-pivot],[data-rule],[data-case-open]") : null;
     if (!node) return;
     if (node.hasAttribute("data-view") && node.tagName === "BUTTON") {
+      if (node.getAttribute("data-view") !== "explore") {
+        state.tail = false;
+        clearInterval(state.timer);
+      }
       show(node.getAttribute("data-view"));
       return;
     }
@@ -261,8 +282,20 @@
         state.lastTs = Date.now();
         state.timer = setInterval(tailOnce, 2000);
         if (state.view !== "explore") show("explore");
+        else {
+          var button = root.querySelector("[data-tail]");
+          if (button) {
+            button.setAttribute("data-tail", "pause");
+            button.textContent = "Pause tail";
+          }
+        }
+      } else {
+        var pause = root.querySelector("[data-tail]");
+        if (pause) {
+          pause.setAttribute("data-tail", "start");
+          pause.textContent = "Live tail";
+        }
       }
-      show(state.view);
       return;
     }
     if (node.hasAttribute("data-cursor")) {

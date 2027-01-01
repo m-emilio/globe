@@ -90,6 +90,22 @@ try {
   assert.deepEqual(rules.rulesForEvent({ category: "auth", outcome: "fail", action: "login", status: 401 }).slice(0, 2), ["brute_force", "credential_stuffing"]);
   assert.equal(rules.SIEM_RULES.length >= 9, true);
 
+  const httpFile = join(dir, "http.mjs");
+  await build({
+    entryPoints: ["src/server/siemHttp.ts"],
+    bundle: true,
+    format: "esm",
+    platform: "node",
+    outfile: httpFile,
+    logLevel: "silent",
+  });
+  const http = await import(pathToFileURL(httpFile).href);
+  const tailRead = new Request("https://globe.example/api/admin/blue-team/tail?after=1");
+  assert.equal(http.skipSiemAccessLog(tailRead, 200), true);
+  assert.equal(http.skipSiemAccessLog(tailRead, 401), false);
+  assert.equal(http.skipSiemAccessLog(new Request("https://globe.example/api/admin/blue-team/export"), 200), false);
+  assert.equal(http.skipSiemAccessLog(new Request("https://globe.example/api/auth/me"), 200), false);
+
   console.log("siem self-test ok");
 } finally {
   rmSync(dir, { recursive: true, force: true });

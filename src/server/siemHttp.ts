@@ -16,8 +16,29 @@ export function requestNetwork(request: Request, env: object): string {
   return networkHash(ip, readLogPepper(env as { LOG_HASH_PEPPER?: string }));
 }
 
+const SIEM_POLL_PATHS = new Set([
+  "/api/admin/blue-team",
+  "/api/admin/blue-team/overview",
+  "/api/admin/blue-team/search",
+  "/api/admin/blue-team/histogram",
+  "/api/admin/blue-team/tail",
+  "/api/admin/blue-team/event",
+  "/api/admin/blue-team/alerts",
+  "/api/admin/blue-team/cases",
+  "/api/admin/blue-team/rules",
+]);
+
+/** Successful SIEM console reads must not become the next live-tail events. */
+export function skipSiemAccessLog(request: Request, status: number): boolean {
+  if (request.headers.get("x-globe-siem-skip") === "1") return true;
+  if (status >= 400) return false;
+  if (request.method !== "GET" && request.method !== "HEAD") return false;
+  const path = siemPath(new URL(request.url).pathname);
+  return SIEM_POLL_PATHS.has(path);
+}
+
 export function emitAccess(request: Request, env: object, response: Response, started: number): void {
-  if (request.headers.get("x-globe-siem-skip") === "1") return;
+  if (skipSiemAccessLog(request, response.status)) return;
   const url = new URL(request.url);
   const path = siemPath(url.pathname);
   const probe = classifyProbe(path);

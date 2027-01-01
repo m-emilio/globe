@@ -1,4 +1,6 @@
 import { holdSignIn, releaseSignIn } from "./blueTeamSignals";
+import { emitSiem } from "./siemEmit";
+import { requestNetwork } from "./siemHttp";
 import { rememberNetworkPause } from "./siemHold";
 import { siemPage } from "./siemPage";
 import type { SiemSearch } from "./siemStore";
@@ -23,6 +25,20 @@ export type SiemResult = {
 
 function unavailable(): SiemResult {
   return { status: 503, body: { error: "siem_unavailable", message: "The SIEM store is not bound." } };
+}
+
+const tailHits = new Map<string, number[]>();
+
+/** True when one network polls live tail faster than the console needs. */
+function tailStorm(network: string, now: number): boolean {
+  const recent = (tailHits.get(network) ?? []).filter((at) => now - at < 10_000);
+  recent.push(now);
+  tailHits.set(network, recent);
+  if (tailHits.size > 200) {
+    const oldest = tailHits.keys().next().value;
+    if (oldest) tailHits.delete(oldest);
+  }
+  return recent.length > 12;
 }
 
 function span(url: URL, now: number): { from: number; to: number } {
@@ -84,6 +100,22 @@ export async function siemRead(request: Request, env: SiemEnv, applySecurityHead
       return { status: 200, body: await stub.histogram(searchFrom(url, now)) };
     }
     if (sub === "/tail") {
+      const network = requestNetwork(request, env);
+      if (tailStorm(network || "unknown", now)) {
+        emitSiem(env, {
+          source: "admin",
+          category: "rate_limit",
+          severity: "high",
+          action: "live_tail_storm",
+          outcome: "fail",
+          status: 429,
+          method: request.method,
+          path: url.pathname,
+          network,
+          detail: { reason: "tail_poll" },
+        });
+        return { status: 429, body: { error: "rate_limited", message: "Live tail paused. The page was polling too quickly." } };
+      }
       const after = Number(url.searchParams.get("after"));
       return { status: 200, body: await stub.tail(Number.isFinite(after) ? after : now) };
     }
